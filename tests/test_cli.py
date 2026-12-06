@@ -1,0 +1,745 @@
+"""Tests for the command line: parsing, the three commands, and how failures end."""
+
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import threading
+import unittest
+from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from io import StringIO
+from unittest.mock import MagicMock, Mock, patch
+
+from tests.support import StateTestCase, developer, repository
+from trending_new import __version__, cli, fetch, motion, picker, store
+from trending_new.errors import TrendingError
+from trending_new.models import Entry, Page
+
+UNSET_VARIABLES = ("NO_COLOR", "FORCE_COLOR", "TTY_COMPATIBLE", motion.MOTION_VARIABLE)
+
+
+@dataclass(frozen=True)
+class Result:
+    """What a run of the command line left behind.
+
+    Attributes:
+        status: The exit status, as passed to `sys.exit`.
+        stdout: Everything printed to stdout.
+        stderr: Everything printed to stderr.
+    """
+
+    status: int | str | None
+    stdout: str
+    stderr: str
+
+
+class SplitCommandTests(unittest.TestCase):
+    """Tests for finding the command word among the arguments."""
+
+    def test_command_may_stand_anywhere_and_defaults_to_all(self):
+        cases = (
+            ([], ("all", [])),
+            (["--peek"], ("all", ["--peek"])),
+            (["weekly", "--json"], ("weekly", ["--json"])),
+            (
+                ["--developers", "history", "--limit", "5"],
+                ("history", ["--developers", "--limit", "5"]),
+            ),
+            (["forget", "owner/repo"], ("forget", ["owner/repo"])),
+            (["owner/repo", "forget"], ("forget", ["owner/repo"])),
+        )
+        for arguments, expected in cases:
+            with self.subTest(arguments=arguments):
+                self.assertEqual(cli.split_command(arguments), expected)
+
+    def test_option_values_and_later_words_are_not_commands(self):
+        cases = (
+            (["--language", "history"], ("all", ["--language", "history"])),
+            (["--lang", "daily", "weekly"], ("weekly", ["--lang", "daily"])),
+            (["--language=daily", "monthly"], ("monthly", ["--language=daily"])),
+            (["history", "--search", "forget"], ("history", ["--search", "forget"])),
+            (["forget", "--developers", "daily"], ("forget", ["--developers", "daily"])),
+            (["--", "daily"], ("all", ["--", "daily"])),
+        )
+        for arguments, expected in cases:
+            with self.subTest(arguments=arguments):
+                self.assertEqual(cli.split_command(arguments), expected)
+
+
+class CliTestCase(StateTestCase):
+    """A test case that runs the command line in-process against temporary state."""
+
+    def run_cli(
+        self,
+        *arguments: str,
+        pages: Callable[[Page], list[Entry]] | None = None,
+        stdin_is_terminal: bool = True,
+        stdout: StringIO | None = None,
+        environment: Mapping[str, str] | None = None,
+    ) -> Result:
+        """Run `cli.main` and return its exit status and output.
+
+        Args:
+            *arguments: The command-line arguments, without the program name.
+            pages: Stand-in for fetching one page: it is called with the page and returns its
+                entries or raises. Without it, any attempt to fetch fails the test.
+            stdin_is_terminal: Whether stdin reports itself as a terminal.
+            stdout: The stream that stands in for stdout; a `StringIO` by default.
+            environment: Extra environment variables for the run.
+        """
+        output = StringIO() if stdout is None else stdout
+        errors = StringIO()
+        stdin = Mock()
+        stdin.isatty.return_value = stdin_is_terminal
+        variables = {
+            name: value for name, value in os.environ.items() if name not in UNSET_VARIABLES
+        }
+        variables.update({"COLUMNS": "100"}, **(environment or {}))
+
+        def fetch_entries(page: Page, on_retry: object = None) -> list[Entry]:
+            if pages is None:
+                self.fail(f"unexpected fetch of {page}")
+            return pages(page)
+
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ, variables, clear=True))
+            stack.enter_context(patch.object(sys, "stdin", stdin))
+            stack.enter_context(patch.object(fetch, "fetch_entries", side_effect=fetch_entries))
+            stack.enter_context(redirect_stdout(output))
+            stack.enter_context(redirect_stderr(errors))
+            raised = stack.enter_context(self.assertRaises(SystemExit))
+            cli.main(list(arguments))
+        value = output.getvalue() if not output.closed else ""
+        return Result(raised.exception.code, value, errors.getvalue())
+
+
+def one_per_range(page: Page) -> list[Entry]:
+    """Return one repository named after the range of `page`."""
+    return [repository(f"owner/{page.time_range}", trending_range=page.time_range)]
+
+
+class FetchCommandTests(CliTestCase):
+    """Tests for the commands that fetch Trending pages."""
+
+    def test_default_command_checks_all_ranges_and_shows_each_entry_once(self):
+        def repositories(*names: str, time_range: str) -> list[Entry]:
+            return [repository(f"owner/{name}", trending_range=time_range) for name in names]
+
+        listed = {
+            "daily": repositories("shared", time_range="daily"),
+            "weekly": repositories("Shared", "weekly", time_range="weekly"),
+            "monthly": repositories("shared", "weekly", "monthly", time_range="monthly"),
+        }
+        requested: list[Page] = []
+
+        def pages(page: Page) -> list[Entry]:
+            requested.append(page)
+            return listed[page.time_range]
+
+        first = self.run_cli(pages=pages)
+        second = self.run_cli(pages=pages)
+
+        self.assertEqual((first.status, first.stderr), (0, ""))
+        self.assertCountEqual(
+            requested[:3], [Page("repository", r) for r in ("daily", "weekly", "monthly")]
+        )
+        lines = first.stdout.splitlines()
+        self.assertEqual(lines[0], "GitHub Trending · Daily · all languages")
+        self.assertEqual(lines[1], "1 new repository · ★ total stars · ↑ gained today")
+        self.assertIn("GitHub Trending · Weekly · all languages", lines)
+        self.assertIn("1 new repository · ★ total stars · ↑ gained this month", lines)
+        for identifier in ("owner/shared", "owner/weekly", "owner/monthly"):
+            self.assertEqual(first.stdout.casefold().count(identifier), 1, identifier)
+        self.assertEqual(self.seen_identifiers(), {"owner/shared", "owner/weekly", "owner/monthly"})
+        self.assertEqual(
+            second.stdout,
+            "Nothing new · 3 repositories checked across 3 ranges · last new entry just now\n",
+        )
+
+    def test_one_range_is_fetched_per_language_with_the_spoken_language(self):
+        requested: list[Page] = []
+
+        def pages(page: Page) -> list[Entry]:
+            requested.append(page)
+            return [repository(f"owner/{page.language}")]
+
+        languages = ("--language", "python", "--language", "rust", "--language", "Python")
+        result = self.run_cli("daily", *languages, "--spoken-language", "en", pages=pages)
+
+        self.assertCountEqual(
+            requested,
+            [
+                Page("repository", "daily", "python", "en"),
+                Page("repository", "daily", "rust", "en"),
+            ],
+        )
+        self.assertIn("GitHub Trending · Daily · python · spoken language en", result.stdout)
+        self.assertIn("GitHub Trending · Daily · rust · spoken language en", result.stdout)
+
+    def test_developers_are_tracked_separately_from_repositories(self):
+        self.record(repository("alice"))
+
+        result = self.run_cli(
+            "weekly", "--developers", pages=lambda page: [developer("alice", "Alice A.")]
+        )
+
+        self.assertEqual(
+            result.stdout.splitlines()[:2],
+            ["GitHub Trending Developers · Weekly", "1 new developer"],
+        )
+        self.assertIn("Alice A.", result.stdout)
+
+    def test_nothing_trending_is_not_reported_as_nothing_new(self):
+        result = self.run_cli("daily", "--language", "cobol", pages=lambda page: [])
+
+        self.assertEqual(
+            result.stdout,
+            "Nothing trending · GitHub lists no repositories for these filters right now\n",
+        )
+
+    def test_peek_records_nothing_but_shows_each_entry_once(self):
+        shared = repository("owner/shared")
+        listed = {"daily": [shared], "weekly": [shared, repository("owner/weekly")], "monthly": []}
+
+        def pages(page: Page) -> list[Entry]:
+            return listed[page.time_range]
+
+        first = self.run_cli("--peek", "--json", pages=pages)
+        second = self.run_cli("--peek", "--json", pages=pages)
+
+        self.assertEqual(
+            [record["identifier"] for record in json.loads(first.stdout)],
+            ["owner/shared", "owner/weekly"],
+        )
+        self.assertEqual(first.stdout, second.stdout)
+        self.assertEqual(self.seen_identifiers(), set())
+
+    def test_peek_works_while_another_run_holds_the_write_lock(self):
+        writer = self.connect()
+        writer.execute("BEGIN IMMEDIATE")
+        self.addCleanup(writer.rollback)
+
+        result = self.run_cli("daily", "--peek", pages=one_per_range)
+
+        self.assertEqual(result.status, 0, result.stderr)
+        self.assertIn("owner/daily", result.stdout)
+
+    def test_json_holds_the_new_entries_and_records_them(self):
+        entry = repository("owner/project", language=None, description="")
+
+        first = self.run_cli("daily", "--json", pages=lambda page: [entry])
+        second = self.run_cli("daily", "--json", pages=lambda page: [entry])
+
+        [record] = json.loads(first.stdout)
+        self.assertEqual(record["kind"], "repository")
+        self.assertEqual(record["identifier"], "owner/project")
+        self.assertIsNone(record["language"])
+        self.assertIsNone(record["description"])
+        self.assertIsNone(record["first_seen_at"])
+        self.assertEqual(record["gained_stars"], 100)
+        self.assertEqual(second.stdout, "[]\n")
+        self.assertEqual(self.seen_identifiers(), {"owner/project"})
+
+
+class AllOrNothingTests(CliTestCase):
+    """Tests that entries are recorded exactly when they were shown."""
+
+    def test_failed_page_shows_and_records_nothing(self):
+        def pages(page: Page) -> list[Entry]:
+            if page.time_range == "weekly":
+                raise TrendingError("Could not fetch GitHub Trending (weekly): it is down.")
+            return one_per_range(page)
+
+        for arguments in (["--json"], []):
+            with self.subTest(arguments=arguments):
+                result = self.run_cli(*arguments, pages=pages)
+
+                self.assertEqual(result.status, 1)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(
+                    result.stderr,
+                    "trending-new: Could not fetch GitHub Trending (weekly): it is down.\n",
+                )
+                self.assertEqual(self.seen_identifiers(), set())
+
+    def test_json_that_cannot_be_written_records_nothing(self):
+        class ClosedPipe(StringIO):
+            """A stream whose reader has gone away."""
+
+            def write(self, text: str) -> int:
+                raise BrokenPipeError
+
+        result = self.run_cli("daily", "--json", pages=one_per_range, stdout=ClosedPipe())
+
+        self.assertEqual((result.status, result.stderr), (1, ""))
+        self.assertEqual(self.seen_identifiers(), set())
+
+    def test_entries_that_cannot_be_recorded_are_not_shown(self):
+        failure = sqlite3.OperationalError("attempt to write a readonly database")
+        for arguments in (["daily"], ["daily", "--json"]):
+            with (
+                self.subTest(arguments=arguments),
+                patch.object(store, "record_seen", side_effect=failure),
+            ):
+                result = self.run_cli(*arguments, pages=one_per_range)
+
+                self.assertEqual((result.status, result.stdout), (1, ""))
+                self.assertEqual(
+                    result.stderr,
+                    f"trending-new: Could not use the state database {self.state_file}: "
+                    "attempt to write a readonly database\n",
+                )
+
+    def test_closed_standard_output_is_reported_and_records_nothing(self):
+        errors = StringIO()
+        with (
+            patch.object(fetch, "fetch_entries", side_effect=lambda page, on_retry: []),
+            patch.object(sys, "stdout", None),
+            redirect_stderr(errors),
+            self.assertRaises(SystemExit) as raised,
+        ):
+            cli.main(["daily"])
+
+        self.assertEqual(raised.exception.code, 1)
+        self.assertEqual(
+            errors.getvalue(),
+            "trending-new: Standard output is closed, so results cannot be shown.\n",
+        )
+        self.assertFalse(self.state_file.exists(), "nothing may be touched before the check")
+
+    def test_interrupt_while_printing_records_nothing_and_exits_quietly(self):
+        with patch.object(motion, "print_result", side_effect=KeyboardInterrupt):
+            result = self.run_cli("daily", pages=one_per_range)
+
+        self.assertEqual(result, Result(130, "", ""))
+        self.assertEqual(self.seen_identifiers(), set())
+
+    def test_interrupt_while_fetching_exits_quietly(self):
+        with patch.object(fetch, "fetch_pages", side_effect=KeyboardInterrupt):
+            result = self.run_cli("daily")
+
+        self.assertEqual(result, Result(130, "", ""))
+
+    def test_two_runs_at_the_same_time_show_an_entry_once(self):
+        both_fetched = threading.Barrier(2)
+
+        def pages(page: Page) -> list[Entry]:
+            both_fetched.wait(timeout=5)
+            return [repository("owner/project")]
+
+        output = StringIO()
+        with (
+            patch.dict(os.environ, {"COLUMNS": "100"}),
+            patch.object(fetch, "fetch_entries", side_effect=lambda page, on_retry: pages(page)),
+            redirect_stdout(output),
+            ThreadPoolExecutor(max_workers=2) as executor,
+        ):
+            runs = [executor.submit(cli.run, ["daily"]) for _ in range(2)]
+            statuses = [run.result(timeout=10) for run in runs]
+
+        self.assertEqual(statuses, [0, 0])
+        self.assertEqual(output.getvalue().count("owner/project"), 1)
+        self.assertEqual(output.getvalue().count("Nothing new"), 1)
+
+
+class OpenTests(CliTestCase):
+    """Tests for `--open`."""
+
+    def test_without_a_terminal_nothing_is_fetched_or_recorded(self):
+        for arguments in (["daily", "--open"], ["history", "--open"]):
+            with self.subTest(arguments=arguments):
+                result = self.run_cli(*arguments, stdin_is_terminal=False)
+
+                self.assertEqual(result.status, 1)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(
+                    result.stderr, "trending-new: --open needs an interactive terminal.\n"
+                )
+                self.assertEqual(self.seen_identifiers(), set())
+
+    def test_closed_standard_input_counts_as_no_terminal(self):
+        errors = StringIO()
+        with (
+            patch.object(sys, "stdin", None),
+            redirect_stderr(errors),
+            self.assertRaises(SystemExit) as raised,
+        ):
+            cli.main(["history", "--open"])
+
+        self.assertEqual(raised.exception.code, 1)
+        self.assertEqual(errors.getvalue(), "trending-new: --open needs an interactive terminal.\n")
+
+    def test_new_entries_are_offered_after_they_were_shown_and_recorded(self):
+        offered: list[tuple[list[str], bool, set[str]]] = []
+
+        def select(entries, *, with_range):
+            names = [entry.identifier for entry in entries]
+            offered.append((names, with_range, self.seen_identifiers()))
+            return entries[:1]
+
+        with (
+            patch.object(picker, "select_entries", side_effect=select),
+            patch.object(picker.webbrowser, "open_new_tab", return_value=True) as browser,
+        ):
+            everything = self.run_cli("--open", pages=one_per_range)
+            self.run_cli("forget", "owner/daily")
+            one_range = self.run_cli("daily", "--open", pages=one_per_range)
+
+        all_names = ["owner/daily", "owner/weekly", "owner/monthly"]
+        self.assertEqual(
+            offered, [(all_names, True, set(all_names)), (["owner/daily"], False, set(all_names))]
+        )
+        self.assertEqual(browser.call_count, 2)
+        self.assertTrue(everything.stdout.endswith("Opening https://github.com/owner/daily\n"))
+        self.assertEqual(one_range.status, 0)
+
+    def test_picker_is_skipped_when_nothing_is_new(self):
+        self.record(repository("owner/daily"))
+
+        with patch.object(picker, "select_entries") as select:
+            result = self.run_cli("daily", "--open", pages=one_per_range)
+
+        select.assert_not_called()
+        self.assertTrue(result.stdout.startswith("Nothing new"))
+
+
+class MotionTests(CliTestCase):
+    """Tests for when the progress line and the reveal are used."""
+
+    def animated(
+        self, *arguments: str, stderr_is_terminal: bool = True, setting: str | None = None
+    ) -> bool:
+        """Run a fetch and return whether its progress display was asked to animate.
+
+        Args:
+            *arguments: The command-line arguments.
+            stderr_is_terminal: Whether stderr counts as an interactive terminal.
+            setting: The value of `TRENDING_NEW_MOTION`, or None to leave it unset.
+        """
+        environment = {} if setting is None else {motion.MOTION_VARIABLE: setting}
+        progress = MagicMock()
+        with (
+            patch.object(motion, "is_interactive", return_value=stderr_is_terminal),
+            patch.object(motion, "FetchProgress", progress),
+        ):
+            self.run_cli(*arguments, pages=one_per_range, environment=environment)
+        return progress.call_args.kwargs["animate"]
+
+    def test_progress_line_is_drawn_on_an_interactive_terminal(self):
+        self.assertTrue(self.animated("daily", "--peek"))
+
+    def test_progress_line_is_left_out_when_it_could_get_in_the_way(self):
+        self.assertFalse(self.animated("daily", "--peek", "--json"))
+        self.assertFalse(self.animated("daily", "--peek", stderr_is_terminal=False))
+        self.assertFalse(self.animated("daily", "--peek", setting="off"))
+
+    def test_reveal_is_used_only_on_request(self):
+        for setting, expected in (("reveal", True), ("", False), ("off", False)):
+            environment = {motion.MOTION_VARIABLE: setting}
+            with (
+                self.subTest(setting=setting),
+                patch.object(motion, "print_result") as print_result,
+            ):
+                self.run_cli("daily", "--peek", pages=one_per_range, environment=environment)
+
+                self.assertEqual(print_result.call_args.kwargs["reveal"], expected)
+
+    def test_retries_are_announced_on_stderr_when_nothing_is_animated(self):
+        retry = fetch.Retry(Page("repository", "daily"), "GitHub answered HTTP 503", 1, 2)
+
+        def fetch_pages(pages, *, on_done, on_retry):
+            on_retry(retry)
+            return {page: one_per_range(page) for page in pages}
+
+        with patch.object(fetch, "fetch_pages", side_effect=fetch_pages):
+            result = self.run_cli("daily", "--json", "--peek")
+
+        self.assertEqual(
+            result.stderr, "Retrying daily in 1s (attempt 2 of 3): GitHub answered HTTP 503.\n"
+        )
+        self.assertEqual(len(json.loads(result.stdout)), 1)
+
+
+class HistoryCommandTests(CliTestCase):
+    """Tests for the `history` command."""
+
+    def test_lists_recorded_entries_and_says_how_many_are_left_out(self):
+        now = datetime.now(UTC)
+        self.record(repository("older/entry"), recorded_at=now - timedelta(days=400))
+        self.record(
+            repository("zeta/z"), repository("alpha/a", trending_range="weekly"), recorded_at=now
+        )
+
+        limited = self.run_cli("history", "--limit", "2")
+        everything = self.run_cli("history")
+
+        lines = limited.stdout.splitlines()
+        self.assertEqual(lines[0], "Previously shown repositories")
+        self.assertTrue(lines[1].startswith("showing 2 of 3 · newest first"), lines[1])
+        self.assertTrue(lines[3].startswith("Today ─"), lines[3])
+        self.assertTrue(lines[4].startswith("zeta/z"), lines[4])
+        self.assertIn("↑ 100 / day", lines[4])
+        self.assertIn("alpha/a", limited.stdout)
+        self.assertIn("↑ 100 / wk", limited.stdout)
+        self.assertNotIn("older/entry", limited.stdout)
+        self.assertTrue(everything.stdout.splitlines()[1].startswith("3 entries · "))
+        self.assertIn("older/entry", everything.stdout)
+
+    def test_filters_and_json(self):
+        seen = datetime(2026, 3, 10, 12, 30, tzinfo=UTC)
+        self.record(
+            repository("owner/notebook", language="Jupyter Notebook", description="Data"),
+            repository("owner/tool", language="Rust", description="A fast tool"),
+            recorded_at=seen,
+        )
+        self.record(developer("alice", "Alice A.", "alice/widget"), recorded_at=seen)
+
+        by_language = self.run_cli("history", "--json", "--language", "jupyter-notebook")
+        by_text = self.run_cli("history", "--json", "--search", "FAST")
+        developers = self.run_cli("history", "--json", "--developers")
+
+        [notebook] = json.loads(by_language.stdout)
+        self.assertEqual(notebook["identifier"], "owner/notebook")
+        self.assertEqual(notebook["first_seen_at"], "2026-03-10T12:30:00+00:00")
+        self.assertEqual(notebook["language_color"], "#3572a5")
+        self.assertEqual(
+            [record["identifier"] for record in json.loads(by_text.stdout)], ["owner/tool"]
+        )
+        [alice] = json.loads(developers.stdout)
+        self.assertEqual(
+            (alice["kind"], alice["description"], alice["popular_repo"]),
+            ("developer", "Alice A.", "alice/widget"),
+        )
+
+    def test_empty_history_says_why(self):
+        self.assertEqual(
+            self.run_cli("history").stdout, "No repository entries have been recorded yet.\n"
+        )
+        self.assertEqual(
+            self.run_cli("history", "--developers", "--search", "x").stdout,
+            "No developer entries match the filters.\n",
+        )
+        self.assertEqual(self.run_cli("history", "--json").stdout, "[]\n")
+
+    def test_selected_history_entries_are_opened(self):
+        self.record(repository("owner/project"))
+
+        def select_everything(entries, *, with_range):
+            return entries
+
+        with (
+            patch.object(picker, "select_entries", side_effect=select_everything) as select,
+            patch.object(picker.webbrowser, "open_new_tab", return_value=True) as browser,
+        ):
+            result = self.run_cli("history", "--open")
+
+        self.assertTrue(select.call_args.kwargs["with_range"])
+        browser.assert_called_once_with("https://github.com/owner/project")
+        self.assertTrue(result.stdout.endswith("Opening https://github.com/owner/project\n"))
+
+
+class ForgetCommandTests(CliTestCase):
+    """Tests for the `forget` command."""
+
+    def test_forgotten_entry_is_shown_again(self):
+        entry = repository("owner/project")
+        self.record(entry, repository("owner/other"))
+
+        forgotten = self.run_cli("forget", "Owner/Project", "owner/missing")
+        shown_again = self.run_cli("daily", pages=lambda page: [entry])
+
+        self.assertEqual(forgotten.status, 1)
+        self.assertEqual(forgotten.stdout, "Forgot 1 repository entry: Owner/Project\n")
+        self.assertEqual(
+            forgotten.stderr, "trending-new: not found in repository history: owner/missing\n"
+        )
+        self.assertIn("owner/project", shown_again.stdout)
+
+    def test_forgetting_developers_leaves_repositories_alone(self):
+        self.record(developer("alice"), developer("bob"), repository("alice/project"))
+
+        result = self.run_cli("forget", "alice", "--developers", "bob")
+
+        self.assertEqual(result, Result(0, "Forgot 2 developer entries: alice, bob\n", ""))
+        self.assertEqual(self.seen_identifiers(), {"alice/project"})
+
+
+class UsageTests(CliTestCase):
+    """Tests for help, the version, and rejected command lines."""
+
+    def test_usage_errors_exit_with_status_2_and_say_what_is_wrong(self):
+        fetch_commands = "all, daily, weekly, or monthly"
+        with_developers = "cannot be used with --developers"
+        cases = (
+            ("--json --open", "--json cannot be combined with --open"),
+            ("history --json --open", "--json cannot be combined with --open"),
+            ("--spoken-language en --developers", f"--spoken-language {with_developers}"),
+            ("--developers --language go", f"--language {with_developers}"),
+            ("history --developers --language go", f"--language {with_developers}"),
+            ("daily --search x", "--search can only be used with history"),
+            ("daily --limit 2", "--limit can only be used with history"),
+            ("--lim=2", "--limit can only be used with history"),
+            ("history --peek", f"--peek can only be used with {fetch_commands}"),
+            (
+                "history --spoken-language en",
+                f"--spoken-language can only be used with {fetch_commands}",
+            ),
+            (
+                "forget --json a/b",
+                "--json can only be used with all, daily, weekly, monthly, or history",
+            ),
+            ("forget", "the following arguments are required: IDENTIFIER"),
+            ("--language=", "argument --language: must not be empty"),
+            ("history --language=", "argument --language: must not be empty"),
+            ("daily --spoken-language=", "argument --spoken-language: must not be empty"),
+            ("history --limit 0", "argument --limit: must be at least 1"),
+            ("history --limit many", "argument --limit: 'many' is not a whole number"),
+            (
+                "owner/repo",
+                'unknown command "owner/repo"; choose all, daily, weekly, monthly, history, or '
+                "forget",
+            ),
+            ("dialy", 'unknown command "dialy"'),
+            ("daily weekly", 'unexpected argument "weekly" (the command is "daily")'),
+            ("history daily", 'unexpected argument "daily" (the command is "history")'),
+            ("all owner/repo", 'unexpected argument "owner/repo" (the command is "all")'),
+            ("daily --colour", "unrecognized option: --colour"),
+        )
+        for command_line, message in cases:
+            arguments = command_line.split()
+            with self.subTest(arguments=arguments):
+                result = self.run_cli(*arguments)
+
+                self.assertEqual(result.status, 2)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("usage: trending-new", result.stderr)
+                self.assertIn(f"error: {message}", result.stderr)
+        self.assertEqual(self.seen_identifiers(), set())
+
+    def test_version_is_the_package_version(self):
+        for arguments in (["--version"], ["history", "--version"], ["forget", "--version"]):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(
+                    self.run_cli(*arguments), Result(0, f"trending-new {__version__}\n", "")
+                )
+        self.assertEqual(fetch.USER_AGENT, f"trending-new/{__version__}")
+
+    def test_each_command_has_its_own_help(self):
+        overview = self.run_cli("--help").stdout
+        history = self.run_cli("history", "--help").stdout
+        forget = self.run_cli("--help", "forget").stdout
+
+        self.assertEqual(self.run_cli("weekly", "--help").stdout, overview)
+        for expected in ("trending-new history [options]", "commands:", "--peek", "NO_COLOR"):
+            self.assertIn(expected, overview)
+        self.assertNotIn("--limit", overview)
+        self.assertIn("usage: trending-new history", history)
+        self.assertIn("--search TEXT", history)
+        self.assertIn("(default: 50)", history)
+        self.assertNotIn("--peek", history)
+        self.assertIn("usage: trending-new forget", forget)
+        self.assertIn("IDENTIFIER", forget)
+        self.assertNotIn("--json", forget)
+
+
+class FailureTests(CliTestCase):
+    """Tests that expected failures end with one line instead of a traceback."""
+
+    def test_state_file_that_is_not_a_database_is_named(self):
+        self.state_file.parent.mkdir(parents=True)
+        self.state_file.write_bytes(b"not a database " * 100)
+
+        for arguments in (["daily"], ["history"], ["forget", "owner/repo"]):
+            with self.subTest(arguments=arguments):
+                result = self.run_cli(*arguments)
+
+                self.assertEqual((result.status, result.stdout), (1, ""))
+                self.assertEqual(
+                    result.stderr,
+                    f"trending-new: Could not use the state database {self.state_file}: "
+                    "file is not a database\n",
+                )
+
+    def test_state_directory_that_cannot_be_created_is_named(self):
+        (self.data_home / "trending-new").write_text("in the way", encoding="utf-8")
+
+        result = self.run_cli("history")
+
+        self.assertEqual(result.status, 1)
+        self.assertIn(
+            f"trending-new: Could not open the state database {self.state_file}: ", result.stderr
+        )
+        self.assertEqual(len(result.stderr.splitlines()), 1)
+
+    def test_state_in_use_by_another_run_is_explained(self):
+        writer = self.connect()
+        writer.execute("BEGIN IMMEDIATE")
+        self.addCleanup(writer.rollback)
+        connect = sqlite3.connect
+
+        with patch.object(sqlite3, "connect", lambda path: connect(path, timeout=0)):
+            result = self.run_cli("daily", pages=one_per_range)
+
+        self.assertEqual((result.status, result.stdout), (1, ""))
+        self.assertEqual(
+            result.stderr,
+            f"trending-new: The state database {self.state_file} is in use by another "
+            "trending-new run. Try again in a moment.\n",
+        )
+
+    def test_reader_that_goes_away_ends_the_run_quietly(self):
+        self.record(*(repository(f"owner/project-{number}") for number in range(300)))
+        commands = (
+            ["history", "--limit", "300"],
+            ["history", "--limit", "300", "--json"],
+            ["history", "--search", "matches nothing"],
+            ["forget", "owner/project-0"],
+        )
+        for arguments in commands:
+            with self.subTest(arguments=arguments):
+                read_end, write_end = os.pipe()
+                os.close(read_end)
+                try:
+                    finished = subprocess.run(
+                        [sys.executable, "-m", "trending_new", *arguments],
+                        stdout=write_end,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        timeout=30,
+                        check=False,
+                    )
+                finally:
+                    os.close(write_end)
+
+                self.assertEqual(finished.returncode, 1)
+                self.assertEqual(finished.stderr, "")
+
+    def test_output_that_the_encoding_cannot_represent_is_explained(self):
+        self.record(repository("owner/project", description="Schön, aber nicht ASCII"))
+        environment = {**os.environ, "PYTHONIOENCODING": "ascii"}
+        for arguments in (["history"], ["history", "--json"]):
+            with self.subTest(arguments=arguments):
+                finished = subprocess.run(
+                    [sys.executable, "-m", "trending_new", *arguments],
+                    env=environment,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                )
+
+                self.assertEqual((finished.returncode, finished.stdout), (1, ""))
+                self.assertEqual(
+                    finished.stderr,
+                    "trending-new: The output could not be written because ascii cannot "
+                    "represent it. Use a UTF-8 locale such as en_US.UTF-8.\n",
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

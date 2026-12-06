@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<!--
+  A trimmed copy of github.com/trending/developers?since=daily: three rows with their real
+  markup, under invented names. The rows cover a developer with a display name and a popular
+  repository, one with an employer in place of the popular repository, and one without a
+  display name, whose heading then holds the login.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Trending developers on GitHub today</title>
+</head>
+<body>
+<main>
+  <div class="Box">
+    <div class="Box-header d-md-flex flex-items-center flex-justify-between">
+      <div class="d-sm-flex flex-items-center flex-md-justify-end mt-3 mt-md-0 table-list-header-toggle">
+        <div class="mb-3 mb-sm-0">
+          <details class="details-reset details-overlay select-menu select-menu-modal-right hx_rsm" id="select-menu-language">
+            <summary class="select-menu-button btn-link" data-view-component="true">
+              Language:
+              <span class="text-bold" data-menu-button="">
+                Any
+              </span>
+            </summary>
+          </details>
+        </div>
+        <div>
+          <details class="details-reset details-overlay select-menu select-menu-modal-right hx_rsm hx_rsm--auto-height" id="select-menu-date">
+            <summary class="select-menu-button btn-link" data-view-component="true">
+              Date range:
+              <span class="text-bold" data-menu-button="">
+                Today
+              </span>
+            </summary>
+          </details>
+        </div>
+      </div>
+    </div>
+    <div>
+      <article class="Box-row d-flex" id="pa-alice">
+        <a class="Link color-fg-muted f6" href="#pa-alice" style="width: 16px;" text="center">
+          1
+        </a>
+        <div class="tmp-mx-3">
+          <a class="Link" href="/alice">
+            <img class="rounded avatar-user" alt="@alice">
+          </a>
+        </div>
+        <div class="d-sm-flex flex-auto">
+          <div class="col-sm-8 d-md-flex">
+            <div class="col-md-6">
+              <h1 class="h3 lh-condensed">
+                <a class="Link" href="/alice">
+                  Alice A.
+                </a>
+              </h1>
+              <p class="f4 text-normal mb-1">
+                <a class="Link--secondary Link" href="/alice">
+                  alice
+                </a>
+              </p>
+            </div>
+            <div class="col-md-6">
+              <div class="mt-2 tmp-mb-3 my-md-0">
+                <article>
+                  <div class="f6 color-fg-muted text-uppercase mb-1">
+                    <svg aria-hidden="true" class="octicon octicon-flame mr-1 tmp-mr-1 color-fg-severe" viewBox="0 0 16 16"></svg>
+                    Popular repo
+                  </div>
+                  <h1 class="h4 lh-condensed">
+                    <a class="css-truncate css-truncate-target Link" href="/alice/widget" style="max-width: 175px;">
+                      <svg aria-hidden="true" class="octicon octicon-repo color-fg-muted mr-1 tmp-mr-1" viewBox="0 0 16 16"></svg>
+                      widget
+                    </a>
+                  </h1>
+                  <div class="f6 color-fg-muted mt-1">
+                    A widget for every occasion, and then some more text that GitHub cuts off…
+                  </div>
+                </article>
+              </div>
+            </div>
+          </div>
+          <div class="col-sm-4 d-flex flex-sm-justify-end tmp-ml-sm-3">
+            <div class="user-profile-following-container">
+              <span class="follow d-block">
+                <a class="btn btn-sm btn-block" href="/login?return_to=https%3A%2F%2Fgithub.com%2Ftrending%2Fdevelopers%3Fsince%3Ddaily">
+                  Follow
+                </a>
+              </span>
+            </div>
+          </div>
+        </div>
+      </article>
+      <article class="Box-row d-flex" id="pa-bob-b">
+        <a class="Link color-fg-muted f6" href="#pa-bob-b" style="width: 16px;" text="center">
+          2
+        </a>
+        <div class="tmp-mx-3">
+          <a class="Link" href="/bob-b">
+            <img class="rounded avatar-user" alt="@bob-b">
+          </a>
+        </div>
+        <div class="d-sm-flex flex-auto">
+          <div class="col-sm-8 d-md-flex">
+            <div class="col-md-6">
+              <h1 class="h3 lh-condensed">
+                <a class="Link" href="/bob-b">
+                  Bob B.
+                </a>
+              </h1>
+              <p class="f4 text-normal mb-1">
+                <a class="Link--secondary Link" href="/bob-b">
+                  bob-b
+                </a>
+              </p>
+            </div>
+            <div class="col-md-6">
+              <div class="f5 color-fg-muted my-2 my-md-0">
+                <p class="tmp-mb-3 d-flex flex-items-center">
+                  <span class="sr-only">
+                    Works for @Acme
+                  </span>
+                  <svg aria-hidden="true" class="octicon octicon-organization color-fg-muted mr-2 tmp-mr-2" viewBox="0 0 16 16"></svg>
+                  <span class="Truncate">
+                    <span aria-hidden="true" class="Truncate-text">
+                      @Acme
+                    </span>
+                  </span>
+                </p>
+              </div>
+            </div>
+          </div>
+          <div class="col-sm-4 d-flex flex-sm-justify-end tmp-ml-sm-3">
+            <div class="user-profile-following-container">
+              <span class="follow d-block">
+                <a class="btn btn-sm btn-block" href="/login?return_to=https%3A%2F%2Fgithub.com%2Ftrending%2Fdevelopers%3Fsince%3Ddaily">
+                  Follow
+                </a>
+              </span>
+            </div>
+          </div>
+        </div>
+      </article>
+      <article class="Box-row d-flex" id="pa-carol">
+        <a class="Link color-fg-muted f6" href="#pa-carol" style="width: 16px;" text="center">
+          3
+        </a>
+        <div class="tmp-mx-3">
+          <a class="Link" href="/carol">
+            <img class="rounded avatar-user" alt="@carol">
+          </a>
+        </div>
+        <div class="d-sm-flex flex-auto">
+          <div class="col-sm-8 d-md-flex">
+            <div class="col-md-6">
+              <h1 class="h3 lh-condensed">
+                <a class="Link" href="/carol">
+                  carol
+                </a>
+              </h1>
+            </div>
+            <div class="col-md-6">
+              <div class="mt-2 tmp-mb-3 my-md-0">
+                <article>
+                  <div class="f6 color-fg-muted text-uppercase mb-1">
+                    <svg aria-hidden="true" class="octicon octicon-flame mr-1 tmp-mr-1 color-fg-severe" viewBox="0 0 16 16"></svg>
+                    Popular repo
+                  </div>
+                  <h1 class="h4 lh-condensed">
+                    <a class="css-truncate css-truncate-target Link" href="/carol/garden" style="max-width: 175px;">
+                      <svg aria-hidden="true" class="octicon octicon-repo color-fg-muted mr-1 tmp-mr-1" viewBox="0 0 16 16"></svg>
+                      garden
+                    </a>
+                  </h1>
+                  <div class="f6 color-fg-muted mt-1">
+                    Notes on growing things
+                  </div>
+                </article>
+              </div>
+            </div>
+          </div>
+          <div class="col-sm-4 d-flex flex-sm-justify-end tmp-ml-sm-3">
+            <div class="user-profile-following-container">
+              <span class="follow d-block">
+                <a class="btn btn-sm btn-block" href="/login?return_to=https%3A%2F%2Fgithub.com%2Ftrending%2Fdevelopers%3Fsince%3Ddaily">
+                  Follow
+                </a>
+              </span>
+            </div>
+          </div>
+        </div>
+      </article>
+    </div>
+  </div>
+</main>
+</body>
+</html>

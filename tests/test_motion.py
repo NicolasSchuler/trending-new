@@ -1,0 +1,250 @@
+"""Tests for the progress line, the retry notes, and the eased reveal."""
+
+import os
+import unittest
+from io import StringIO
+from itertools import pairwise
+from unittest.mock import patch
+
+from rich.console import Console
+
+from tests.support import TerminalStream, repository
+from trending_new import motion
+from trending_new.fetch import Retry
+from trending_new.models import Page
+from trending_new.render import EntryList
+
+DAILY, WEEKLY, MONTHLY = PAGES = tuple(
+    Page("repository", time_range) for time_range in ("daily", "weekly", "monthly")
+)
+HIDE_CURSOR = "\x1b[?25l"
+SHOW_CURSOR = "\x1b[?25h"
+ERASE_LINE = "\x1b[2K"
+
+
+def terminal_console(stream: StringIO, width: int = 80) -> Console:
+    """Create a console that treats `stream` as a terminal without colour."""
+    return Console(file=stream, force_terminal=True, color_system=None, width=width)
+
+
+class SettingTests(unittest.TestCase):
+    """Tests for reading the motion preference."""
+
+    def test_only_off_and_reveal_change_the_default(self):
+        cases = (
+            (None, "progress"),
+            ("", "progress"),
+            ("off", "off"),
+            (" OFF ", "off"),
+            ("reveal", "reveal"),
+            ("Reveal", "reveal"),
+            ("sparkles", "progress"),
+        )
+        for value, expected in cases:
+            environment = {} if value is None else {motion.MOTION_VARIABLE: value}
+            with self.subTest(value=value), patch.dict(os.environ, environment, clear=True):
+                self.assertEqual(motion.motion_setting(), expected)
+
+
+class InteractiveTests(unittest.TestCase):
+    """Tests for telling a redrawing terminal from other output."""
+
+    def interactive(self, stream: StringIO, **environment: str) -> bool:
+        """Return whether a console on `stream` counts as interactive in `environment`."""
+        variables = {"TERM": "xterm-256color", **environment}
+        with patch.dict(os.environ, variables, clear=True):
+            return motion.is_interactive(Console(file=stream))
+
+    def test_terminal_is_interactive(self):
+        self.assertTrue(self.interactive(TerminalStream()))
+
+    def test_pipe_is_not_interactive_even_when_colour_is_forced(self):
+        self.assertFalse(self.interactive(StringIO()))
+        self.assertFalse(self.interactive(StringIO(), FORCE_COLOR="1"))
+
+    def test_dumb_terminal_is_not_interactive(self):
+        self.assertFalse(self.interactive(TerminalStream(), TERM="dumb"))
+
+    def test_closed_stream_is_not_interactive(self):
+        stream = TerminalStream()
+        stream.close()
+
+        with patch.object(TerminalStream, "isatty", side_effect=ValueError("closed file")):
+            self.assertFalse(self.interactive(stream))
+
+
+class ProgressTextTests(unittest.TestCase):
+    """Tests for the wording of the progress line."""
+
+    def test_pages_are_listed_and_ticked_as_they_arrive(self):
+        self.assertEqual(
+            motion.progress_text(PAGES, set(), {}, now=0).plain,
+            "⠋ Checking GitHub Trending  daily  weekly  monthly",
+        )
+        self.assertEqual(
+            motion.progress_text(PAGES, {DAILY, MONTHLY}, {}, now=0).plain,
+            "⠋ Checking GitHub Trending  ✓ daily  weekly  ✓ monthly",
+        )
+
+    def test_page_that_waits_for_a_retry_counts_down(self):
+        retry_at = {WEEKLY: 12.2, DAILY: 30.0}
+
+        def line(now: float) -> str:
+            """Return the text of the line at `now`, with the daily page already fetched."""
+            return motion.progress_text(PAGES, {DAILY}, retry_at, now=now).plain
+
+        self.assertIn("✓ daily  weekly (retrying in 3s)  monthly", line(10))
+        self.assertIn("weekly (retrying in 1s)", line(12))
+        self.assertIn("✓ daily  weekly  monthly", line(12.2))
+
+    def test_many_pages_are_counted_instead_of_listed(self):
+        pages = [Page("repository", "daily", f"language-{number}") for number in range(6)]
+
+        self.assertEqual(
+            motion.progress_text(pages, set(pages[:2]), {}, now=0).plain,
+            "⠋ Checking GitHub Trending  2 of 6 pages",
+        )
+        self.assertEqual(
+            motion.progress_text(pages, set(), {pages[0]: 8.5, pages[1]: 2.5}, now=0).plain,
+            "⠋ Checking GitHub Trending  0 of 6 pages  retrying in 3s",
+        )
+
+    def test_spinner_advances_with_time(self):
+        frames = {
+            motion.progress_text(PAGES, set(), {}, now=tick / motion.FRAMES_PER_SECOND).plain[0]
+            for tick in range(len(motion.SPINNER_FRAMES))
+        }
+
+        self.assertEqual(frames, set(motion.SPINNER_FRAMES))
+
+    def test_retry_note_says_what_failed_and_what_happens_next(self):
+        retry = Retry(Page("repository", "weekly", "rust"), "GitHub answered HTTP 503", 2, 2)
+
+        self.assertEqual(
+            motion.retry_note(retry),
+            "Retrying weekly rust in 2s (attempt 2 of 3): GitHub answered HTTP 503.",
+        )
+
+
+class FetchProgressTests(unittest.TestCase):
+    """Tests for the display that accompanies a fetch."""
+
+    def test_without_animation_only_retries_are_announced_each_on_one_line(self):
+        stream = StringIO()
+        console = Console(file=stream, width=40)
+
+        with motion.FetchProgress(console, PAGES, animate=False) as progress:
+            progress.page_done(DAILY)
+            progress.retrying(Retry(WEEKLY, "the request timed out (ReadTimeout)", 1, 2))
+
+        self.assertEqual(
+            stream.getvalue(),
+            "Retrying weekly in 1s (attempt 2 of 3): the request timed out (ReadTimeout).\n",
+        )
+
+    def test_animated_line_appears_at_once_and_is_erased_at_the_end(self):
+        stream = TerminalStream()
+
+        with motion.FetchProgress(terminal_console(stream), PAGES, animate=True):
+            drawn = stream.getvalue()
+        finished = stream.getvalue()
+
+        self.assertIn(HIDE_CURSOR, drawn)
+        self.assertIn("Checking GitHub Trending  daily  weekly  monthly", drawn)
+        self.assertIn(SHOW_CURSOR, finished)
+        self.assertTrue(finished.endswith(ERASE_LINE), repr(finished[-40:]))
+
+    def test_animated_line_is_cut_off_instead_of_wrapped_on_a_narrow_terminal(self):
+        stream = TerminalStream()
+
+        with motion.FetchProgress(terminal_console(stream, width=30), PAGES, animate=True):
+            drawn = stream.getvalue()
+
+        self.assertIn("Checking GitHub Trending  d…", drawn)
+        self.assertNotIn("weekly", drawn)
+
+    def test_animated_line_follows_arrivals_and_retries(self):
+        console = terminal_console(TerminalStream())
+
+        with motion.FetchProgress(console, PAGES, animate=True) as progress:
+            progress.page_done(DAILY)
+            progress.retrying(Retry(WEEKLY, "GitHub answered HTTP 503", 30, 2))
+            line = progress.line().plain
+
+        self.assertIn("✓ daily  weekly (retrying in 30s)  monthly", line)
+
+    def test_line_is_erased_when_the_fetch_fails(self):
+        stream = TerminalStream()
+
+        with (
+            self.assertRaises(KeyboardInterrupt),
+            motion.FetchProgress(terminal_console(stream), PAGES, animate=True),
+        ):
+            raise KeyboardInterrupt
+
+        self.assertIn(SHOW_CURSOR, stream.getvalue())
+        self.assertTrue(stream.getvalue().endswith(ERASE_LINE))
+
+
+class RevealTests(unittest.TestCase):
+    """Tests for the eased reveal of a result."""
+
+    def setUp(self):
+        """Pin `TERM`, which decides whether a console counts as interactive."""
+        patcher = patch.dict(os.environ, {"TERM": "xterm-256color"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def print_result(self, stream: StringIO, lines: int, *, reveal: bool) -> list[float]:
+        """Print a listing of `lines` lines to `stream` and return the requested waits."""
+        waits: list[float] = []
+        # Entries without a description take one line each, with a blank line between them.
+        entries = [
+            repository(f"owner/project-{number}", description="")
+            for number in range((lines + 1) // 2)
+        ]
+        motion.print_result(
+            Console(file=stream, width=80, color_system=None),
+            EntryList(entries),
+            reveal=reveal,
+            sleep=waits.append,
+        )
+        return waits
+
+    def test_offsets_start_at_once_and_the_gaps_widen(self):
+        offsets = motion.reveal_offsets(12, 0.15)
+        gaps = [later - earlier for earlier, later in pairwise(offsets)]
+
+        self.assertEqual(offsets[0], 0)
+        self.assertEqual(len(offsets), 12)
+        self.assertLess(offsets[-1], 0.15)
+        self.assertEqual(gaps, sorted(gaps))
+        self.assertGreater(gaps[-1], 3 * gaps[0])
+        self.assertEqual(motion.reveal_offsets(0, 0.15), [])
+
+    def test_revealed_output_equals_the_output_printed_at_once(self):
+        revealed, direct = TerminalStream(), TerminalStream()
+
+        waits = self.print_result(revealed, 9, reveal=True)
+        self.print_result(direct, 9, reveal=False)
+
+        self.assertEqual(revealed.getvalue(), direct.getvalue())
+        self.assertEqual(len(revealed.getvalue().splitlines()), 9)
+        self.assertTrue(waits, "lines after the first are held back")
+        self.assertEqual(waits, sorted(waits))
+        self.assertLess(max(waits), motion.REVEAL_SECONDS)
+
+    def test_nothing_is_held_back_unless_the_reveal_applies(self):
+        cases = (
+            ("not asked for", TerminalStream(), 9, False),
+            ("not a terminal", StringIO(), 9, True),
+            ("too long", TerminalStream(), motion.REVEAL_MAX_LINES + 1, True),
+        )
+        for reason, stream, lines, reveal in cases:
+            with self.subTest(reason=reason):
+                self.assertEqual(self.print_result(stream, lines, reveal=reveal), [])
+                self.assertEqual(len(stream.getvalue().splitlines()), lines)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,53 +1,79 @@
 # trending-new
 
-Lists GitHub Trending entries that have not been displayed previously. By default it checks daily, weekly, and monthly results in one run, showing each repository only once with daily-to-monthly precedence. Repository results use a terminal table with language, total stars, and stars gained during each range. State is local at `~/.local/share/trending-new/state.sqlite3` (or `$XDG_DATA_HOME/trending-new/state.sqlite3`).
+Shows the GitHub Trending repositories (or developers) that it has not shown you before. By default it checks the daily, weekly, and monthly lists in one run and shows each repository once, under the first list it appears in. What was shown is remembered in a local SQLite file at `~/.local/share/trending-new/state.sqlite3` (or `$XDG_DATA_HOME/trending-new/state.sqlite3`).
+
+```text
+GitHub Trending · Daily · all languages
+2 new repositories · ★ total stars · ↑ gained today
+
+Infisical/infisical                               ● TypeScript   ★ 32.3k   ↑ 702
+Infisical is the open-source platform for securing secrets, certificates,
+access, and AI Agents.
+
+jundot/omlx                                       ● Python       ★ 24.6k   ↑ 307
+LLM inference server with continuous batching & SSD caching for Apple Silicon —
+managed from the macOS menu bar
+```
+
+## Usage
 
 ```bash
-# Unseen repositories across daily, weekly, and monthly results
+# Everything new across the daily, weekly, and monthly lists
 trending-new
 
-# The explicit equivalent
+# The explicit equivalent, and a single list
 trending-new all
-
-# Check only one range
 trending-new daily
 
-# Filter all ranges and open a searchable multi-select browser picker
-trending-new --language python --open
+# Only some languages (repeat --language to combine), then pick entries to open
+trending-new --language python --language rust --open
 
-# Repeat --language to combine languages; --spoken-language filters repositories by
-# the language of their descriptions (e.g. en, zh); neither applies to --developers
-trending-new --language python --language rust --spoken-language en daily
+# Only repositories described in a spoken language (e.g. en, zh)
+trending-new daily --spoken-language en
 
 # Look without recording: the same entries show up again next time
 trending-new --peek
 
-# Undo: show these entries again on the next run (add --developers for developer logins)
-trending-new forget owner/repo other/repo
-
 # Machine-readable output: a JSON array on stdout (`[]` when nothing is new)
 trending-new daily --json
 
-# Unseen GitHub Trending Developers across all ranges
-trending-new --developers --open
+# Trending developers instead of repositories
+trending-new --developers
 
-# Re-open a selection from local history
+# What was shown before, newest first; filter by language and by text
+trending-new history
+trending-new history --language python --search agent --limit 20
+
+# Re-open something from the history
 trending-new history --open
 
-# Filter history (before --limit) by language (case-insensitive, `jupyter-notebook`
-# matches `Jupyter Notebook`; repeatable) and by text in the name or description
-trending-new history --language python --search agent
+# Show these entries again on the next run (add --developers for developer logins)
+trending-new forget owner/repo other/repo
 ```
 
-History shows the stars and gains recorded when an entry was first displayed, not current values. `--json` works with fetches and `history`, but not with `--open`; `--peek`, `--search`, and `forget` are each limited to the commands they make sense for and report a clear error otherwise.
+`trending-new --help` lists the commands and the options for fetching; `trending-new history --help` and `trending-new forget --help` describe those two commands. An option used with a command it does not belong to is rejected with a message that says where it belongs.
 
-`--developers` tables include each developer's "Popular repo" from the Trending page (`—` when GitHub omits it); it is also stored in history and shown in the picker.
+## Output
 
-Requests to GitHub are retried up to three attempts in total for connection errors, timeouts, HTTP 429, and 5xx responses, waiting 1s then 2s (or a numeric `Retry-After`, capped at 30s) and printing a note to stderr. Other client errors such as 404 fail immediately.
+- **Listing.** Each repository has its name, its language with GitHub's colour for it, its total stars (★), and the stars it gained in the list's range (↑), followed by its description. On a terminal too narrow for one line, the numbers move below the name. Output is at most 100 columns wide.
+- **Links.** Repository and developer names are terminal hyperlinks: Cmd-click (or Ctrl-click) a name in iTerm2, Ghostty, Kitty, WezTerm, and other terminals that support them.
+- **Nothing new.** A run that finds nothing says what it checked and when something new last appeared, e.g. `Nothing new · 46 repositories checked across 3 ranges · last new entry 2 days ago`. On a narrow terminal it leaves out details instead of wrapping.
+- **History.** `history` groups entries by the day they were shown and adds the range to each gain (`/ day`, `/ wk`, `/ mo`). Stars and gains are the values recorded when the entry was first shown, not current ones. `--language` ignores case and treats spaces as hyphens (`jupyter-notebook` matches `Jupyter Notebook`); filters apply before `--limit`.
+- **Developers.** `--developers` lists the login, the display name, and the "Popular repo" from the Trending page when GitHub shows one.
+- **Pipes and colour.** Output that is not a terminal is plain text without colour or links. Setting `NO_COLOR` to any non-empty value removes colour and keeps bold, dim, and links.
+- **JSON.** `--json` works with fetches and with `history`. Each object has `kind`, `identifier`, `url`, `description`, `language`, `stars`, `gained_stars`, `trending_range`, `popular_repo`, `language_color`, and `first_seen_at` (set in `history`, null for a fetch). Fields that do not apply are null.
 
-Repository and developer names are clickable terminal hyperlinks. Cmd-click a name in iTerm2, Ghostty, Kitty, or WezTerm to open it directly on GitHub. `--open` remains available for multi-selection: it uses `fzf` when installed and otherwise prompts for row numbers. Install it with `brew install fzf` if desired.
+## Picking entries to open
 
-Interactive repository tables use ⭐ for total stars and 🔥 for the current trend. Combined and history views include `/ day`, `/ wk`, or `/ mo` beside the gain. The table automatically falls back to plain text without emoji, colour, or links when piped or when `NO_COLOR` is set. Narrow terminals retain the trend metrics and move descriptions beneath the repository name.
+`--open` lets you choose entries after they were listed and opens them in the browser. It uses [`fzf`](https://github.com/junegunn/fzf) when installed (`brew install fzf`): type to filter, Tab to mark several, Enter to open, Esc to cancel. Without `fzf` it lists the names with numbers and asks which ones to open. `--open` needs an interactive terminal and cannot be combined with `--json`.
+
+## How a run works
+
+- **All or nothing.** The pages are fetched in parallel (at most four at a time) before anything is shown. If one of them cannot be fetched, nothing is shown and nothing is recorded, so no entry is lost. Entries are recorded exactly when they were printed: an interrupted run or a closed pipe records nothing, and a state file that cannot be written is reported before anything is shown.
+- **Progress.** On a terminal, a line on stderr shows which lists have arrived and counts down to the next attempt when a request is being retried. It disappears before the results print and is never drawn with `--json` or when stderr is not a terminal. Set `TRENDING_NEW_MOTION=off` to turn it off, or `TRENDING_NEW_MOTION=reveal` to also let new results ease in line by line (about 0.15 s, for results of up to 40 lines).
+- **Retries.** Connection errors, timeouts, HTTP 429, and 5xx responses are retried, up to three attempts in total, waiting 1 s and then 2 s (or a numeric `Retry-After`, capped at 30 s). Where no progress line is drawn, each retry is announced with one line on stderr. Other errors such as 404 fail immediately.
+- **Unknown filters.** A language or spoken-language code that GitHub does not know is reported as an error instead of looking like an empty result. An empty value, for example from an unset shell variable, is rejected as well.
+- **Exit status.** 0 on success, also when nothing is new; 1 when a page or the state file cannot be used, or when `forget` does not find an entry; 2 for a command line it does not understand; 130 after Ctrl-C.
 
 ## Install
 
@@ -62,35 +88,54 @@ curl -fsSL "https://github.com/NicolasSchuler/trending-new/releases/latest/downl
 trending-new --help
 ```
 
-The macOS binaries are not signed. Downloading with `curl` as above avoids Gatekeeper; if you downloaded the archive in a browser instead, clear the quarantine flag with `xattr -d com.apple.quarantine ~/.local/bin/trending-new`. Each release also includes a `SHA256SUMS` file. The first start takes a moment while the bundled interpreter unpacks.
+The macOS binaries are not signed. Downloading with `curl` as above avoids Gatekeeper; if you downloaded the archive in a browser instead, clear the quarantine flag with `xattr -d com.apple.quarantine ~/.local/bin/trending-new`. Each release also includes a `SHA256SUMS` file. Every start takes a few tenths of a second longer than the other install methods, because the bundled interpreter unpacks first.
 
-To publish a new release, push a version tag (`git tag v0.2.0 && git push origin v0.2.0`); `.github/workflows/release.yml` runs the tests, builds all four executables, and attaches them to the release.
+### With uv
 
-### From source
+[uv](https://docs.astral.sh/uv/) installs the tool with its dependencies into its own environment and puts `trending-new` on your `PATH`. It needs Python 3.11 or newer and downloads one if necessary:
 
-Dependencies live in `.venv`, created with `uv`. The script re-runs itself with that interpreter, so it works from any `PATH` entry:
+```bash
+uv tool install git+https://github.com/NicolasSchuler/trending-new
+```
+
+### From a checkout
+
+To run the code of a checkout directly, create its environment and link the launcher. The launcher hands over to the checkout's `.venv`, so it works whichever `python3` your shell finds:
 
 ```bash
 cd /path/to/trending-new
-uv venv .venv
-uv pip install -r requirements.txt
+uv sync
 ln -s "$PWD/trending-new" ~/.local/bin/trending-new
 trending-new --help
 ```
 
-## Tests
+## Development
+
+The package lives in `src/trending_new`:
+
+| Module | What it does |
+|---|---|
+| `cli` | Parses the command line and runs the commands |
+| `fetch` | Requests and parses the Trending pages, with retries, several pages at once |
+| `store` | The SQLite state: what was shown, history, forgetting |
+| `render` | The listing, the headings, the empty state, and the JSON output |
+| `motion` | The progress line and the optional reveal |
+| `picker` | Choosing entries with `fzf` or by number, and opening them |
+| `models`, `errors` | The entry and page types, and the error that is reported without a traceback |
 
 ```bash
-.venv/bin/python -m unittest -v
+uv sync                             # environment with the dependencies and the tools below
+uv run python -m unittest           # tests; nothing touches the network or your state
+uv run ruff check                   # lint, including docstrings in the Google style
+uv run ruff format --check          # formatting
+uv run pyright                      # types
 
-# Also hit github.com/trending to check the page parsers still match (needs network)
-TRENDING_NEW_LIVE=1 .venv/bin/python -m unittest -v
+# Also query github.com to check that the page parsers still match (needs network)
+TRENDING_NEW_LIVE=1 uv run python -m unittest tests.test_live
 ```
 
-## Code style
+The parser tests read trimmed copies of the real pages in `tests/fixtures`.
 
-Docstrings follow the [Google Python Style Guide](https://google.github.io/styleguide/pyguide.html#38-comments-and-docstrings) and are enforced by ruff's pydocstyle rules (configured in `pyproject.toml`). Check with:
+### Releasing
 
-```bash
-ruff check trending-new test_trending_new.py
-```
+The version is `__version__` in `src/trending_new/__init__.py`; it is what `--version` prints and what the tool sends as its user agent. To publish a release, set it, commit, and push a matching tag (`git tag v0.2.0 && git push origin v0.2.0`). `.github/workflows/release.yml` checks that the tag matches the version, runs the tests, builds the four executables from the locked dependencies in `uv.lock`, and attaches them to the release.

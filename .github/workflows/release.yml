@@ -1,5 +1,7 @@
 # Build standalone executables with PyInstaller and publish them as a GitHub Release.
-# Triggered by pushing a version tag, e.g. `git tag v0.1.0 && git push origin v0.1.0`.
+# Triggered by pushing a version tag that matches `__version__` in `src/trending_new/__init__.py`,
+# e.g. `git tag v0.2.0 && git push origin v0.2.0`.
+# Every job installs exactly the dependency versions recorded in `uv.lock`.
 name: Release
 
 on:
@@ -17,8 +19,21 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - run: pip install -r requirements.txt
-      - run: python -m unittest -v
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: latest-known
+          require-checksums: true
+      - name: Install the locked dependencies
+        run: uv sync --locked --no-dev
+      - name: Check that the tag matches the version
+        run: |
+          shown="$(uv run --no-sync trending-new --version)"
+          expected="trending-new ${GITHUB_REF_NAME#v}"
+          if [ "$shown" != "$expected" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME needs __version__ in src/trending_new/__init__.py to be ${GITHUB_REF_NAME#v}, but --version prints: $shown"
+            exit 1
+          fi
+      - run: uv run --no-sync python -m unittest -v
 
   build:
     needs: test
@@ -37,15 +52,31 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Install dependencies
-        run: pip install -r requirements.txt "pyinstaller>=6,<7"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: latest-known
+          require-checksums: true
+      - name: Install the locked dependencies and PyInstaller
+        run: uv sync --locked --no-dev --group build
       - name: Build executable
-        # PyInstaller needs a `.py` entry point; the script itself has no extension.
-        run: |
-          cp trending-new trending_new.py
-          pyinstaller --onefile --name trending-new trending_new.py
+        run: uv run --no-sync pyinstaller --onefile --name trending-new src/trending_new/__main__.py
       - name: Smoke test
-        run: ./dist/trending-new --help
+        # Listing a recorded entry exercises the bundled SQLite and the terminal renderer.
+        env:
+          XDG_DATA_HOME: ${{ runner.temp }}/state
+        run: |
+          ./dist/trending-new --version
+          uv run --no-sync python - <<'EOF'
+          from trending_new import store
+          from trending_new.models import Entry
+
+          entry = Entry("repository", "owner/project", "https://github.com/owner/project", "Smoke test")
+          database = store.connect_database()
+          with store.immediate_transaction(database):
+              store.record_seen(database, [entry])
+          database.close()
+          EOF
+          ./dist/trending-new history | grep -F "owner/project"
       - name: Package
         run: |
           archive="trending-new-${{ matrix.target }}.tar.gz"

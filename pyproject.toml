@@ -1,17 +1,83 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "trending-new"
+dynamic = ["version"]
+description = "Show GitHub Trending entries that have not been displayed before."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "beautifulsoup4>=4.12,<5",
+    "requests>=2.32,<3",
+    "rich>=13,<15",
+]
+
+[project.scripts]
+trending-new = "trending_new.cli:main"
+
+[dependency-groups]
+dev = ["pyright>=1.1.400", "ruff>=0.17"]
+# Only needed to build the standalone executables: `uv sync --group build`.
+build = ["pyinstaller>=6,<7"]
+
+[tool.hatch.version]
+path = "src/trending_new/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/trending_new"]
+
+[tool.pyright]
+include = ["src", "tests"]
+pythonVersion = "3.11"
+venvPath = "."
+venv = ".venv"
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-include = ["*.py", "trending-new"]
+src = ["src"]
+# The launcher for source checkouts has no file extension.
+extend-include = ["trending-new"]
 
 [tool.ruff.lint]
-# Enforce docstring presence and formatting (pydocstyle rules) in the Google
-# convention, on top of ruff's default rule set.
-extend-select = ["D"]
+select = [
+    "A",    # names that shadow builtins
+    "ARG",  # unused arguments
+    "B",    # likely bugs
+    "BLE",  # blanket `except`
+    "C4",   # comprehensions
+    "C90",  # function complexity
+    "D",    # docstrings, in the Google convention
+    "E",    # style errors, including over-long lines
+    "F",    # undefined and unused names
+    "FBT",  # boolean arguments passed by position
+    "I",    # import order
+    "N",    # naming
+    "PERF", # avoidable slow patterns
+    "PL",   # pylint's checks
+    "PTH",  # pathlib instead of os.path
+    "RET",  # return statements
+    "RUF",  # ruff's own checks
+    "S",    # security
+    "SIM",  # simplifications
+    "TRY",  # exception handling
+    "UP",   # outdated syntax
+    "W",    # whitespace
+]
+ignore = [
+    # Error messages are written where the error is raised; they are part of the interface.
+    "TRY003",
+]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
 
 [tool.ruff.lint.per-file-ignores]
-# Individual test methods are documented by their names; only helpers,
-# fixtures, classes, and the module itself need docstrings.
-"test_trending_new.py" = ["D102", "D103"]
+# Test methods are documented by their names; only helpers, fixtures, classes, and the
+# modules themselves need docstrings. Tests compare against literal values, start the tool
+# as a subprocess, and replace functions with stubs that ignore some of their arguments.
+"tests/*" = ["ARG", "D102", "PLR2004", "S603"]
+# The launcher must run on Python versions older than the package supports.
+"trending-new" = ["UP"]

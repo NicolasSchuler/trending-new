@@ -1,0 +1,262 @@
+"""Tests for the interactive picker and for opening entries in the browser."""
+
+import os
+import subprocess
+import sys
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from unittest.mock import patch
+
+from tests.support import developer, repository
+from trending_new import picker
+from trending_new.errors import TrendingError
+
+FZF = "/opt/tools/bin/fzf"
+BUNDLE = "/run/bundle/lib"
+
+
+class LabelTests(unittest.TestCase):
+    """Tests for the one-line labels the picker shows."""
+
+    def test_repository_labels_are_aligned_and_hold_the_whole_name(self):
+        long_name = "an-organisation-with-a-long-name/and-a-repository-with-a-longer-one"
+        entries = [
+            repository(long_name, language="TypeScript", stars=123_800, gained_stars=1_234),
+            repository("a/b", language="C", stars=7, gained_stars=3, description="Tiny."),
+        ]
+
+        first, second = picker.picker_labels(entries, with_range=False)
+
+        padding = " " * (len(long_name) - len("a/b"))
+        self.assertEqual(first, long_name + "  TypeScript  ★ 123.8k  ↑ 1.2k  A project.")
+        self.assertEqual(second, "a/b" + padding + "  C           ★ 7       ↑ 3     Tiny.")
+
+    def test_gains_name_their_range_when_asked(self):
+        entry = repository("a/b", trending_range="weekly")
+
+        self.assertIn("↑ 100 / wk", picker.picker_labels([entry], with_range=True)[0])
+        self.assertNotIn("/ wk", picker.picker_labels([entry], with_range=False)[0])
+
+    def test_columns_that_are_empty_for_every_entry_are_left_out(self):
+        entry = repository("a/b", language=None, stars=None, gained_stars=None)
+
+        self.assertEqual(picker.picker_labels([entry], with_range=True), ["a/b  A project."])
+
+    def test_developer_labels_hold_login_name_and_popular_repository(self):
+        entries = [developer("alice", "Alice A.", "alice/widget"), developer("bob-b", "Bob B.")]
+
+        self.assertEqual(
+            picker.picker_labels(entries, with_range=False),
+            ["alice  Alice A.  alice/widget", "bob-b  Bob B."],
+        )
+
+    def test_developer_name_that_repeats_the_login_is_left_out(self):
+        entries = [developer("alice", "Alice", "alice/widget")]
+
+        self.assertEqual(picker.picker_labels(entries, with_range=False), ["alice  alice/widget"])
+
+    def test_no_entries_give_no_labels(self):
+        self.assertEqual(picker.picker_labels([], with_range=True), [])
+
+
+class SelectionTests(unittest.TestCase):
+    """Tests for picking entries with `fzf` or by typing numbers."""
+
+    def setUp(self):
+        """Create three repositories to choose from."""
+        self.entries = [
+            repository("first/one"),
+            repository("second/two"),
+            repository("third/three"),
+        ]
+
+    def select_with_fzf(self, returncode: int, stdout: str = ""):
+        """Run the selection with `fzf` replaced by a stub.
+
+        Args:
+            returncode: The exit status the stub reports.
+            stdout: What the stub prints, i.e. the lines the user selected.
+
+        Returns:
+            A tuple of the selected entries and the mock that replaced `subprocess.run`.
+        """
+        finished = subprocess.CompletedProcess([FZF], returncode, stdout=stdout)
+        with (
+            patch.object(picker.shutil, "which", return_value=FZF),
+            patch.object(picker.subprocess, "run", return_value=finished) as run,
+        ):
+            return picker.select_entries(self.entries, with_range=False), run
+
+    def test_fzf_selection_comes_back_in_listing_order(self):
+        labels = picker.picker_labels(self.entries, with_range=False)
+
+        selected, run = self.select_with_fzf(0, f"2\t{labels[2]}\n0\t{labels[0]}\n")
+
+        self.assertEqual(selected, [self.entries[0], self.entries[2]])
+        self.assertEqual(
+            run.call_args.kwargs["input"].splitlines(),
+            [f"{position}\t{label}" for position, label in enumerate(labels)],
+        )
+
+    def test_fzf_opens_below_the_listing_in_the_same_order(self):
+        _, run = self.select_with_fzf(0)
+        command = run.call_args.args[0]
+
+        self.assertEqual(command[0], FZF)
+        for option in ("--multi", "--height=60%", "--layout=reverse", "--with-nth=2.."):
+            self.assertIn(option, command)
+
+    def test_only_the_selection_is_captured_so_fzf_can_draw_and_report_errors(self):
+        _, run = self.select_with_fzf(0)
+
+        self.assertEqual(run.call_args.kwargs["stdout"], subprocess.PIPE)
+        self.assertNotIn("stderr", run.call_args.kwargs)
+        self.assertNotIn("capture_output", run.call_args.kwargs)
+
+    def test_cancelling_fzf_or_matching_nothing_selects_nothing(self):
+        for returncode in (130, 1):
+            with self.subTest(returncode=returncode):
+                self.assertEqual(self.select_with_fzf(returncode)[0], [])
+
+    def test_failing_fzf_is_an_error(self):
+        with self.assertRaisesRegex(TrendingError, "fzf failed with status 2"):
+            self.select_with_fzf(2)
+
+    def select_by_number(self, answer: str | None) -> tuple[list, str, str]:
+        """Run the selection without `fzf`, typing `answer` at the prompt.
+
+        Args:
+            answer: The typed line without its line break, or None for the end of input.
+
+        Returns:
+            A tuple of the selected entries, what was printed to stdout, and what was printed
+            to stderr.
+        """
+        typed = StringIO("" if answer is None else f"{answer}\n")
+        output, prompt = StringIO(), StringIO()
+        with (
+            patch.object(picker.shutil, "which", return_value=None),
+            patch.object(sys, "stdin", typed),
+            redirect_stdout(output),
+            redirect_stderr(prompt),
+        ):
+            selected = picker.select_entries(self.entries, with_range=False)
+        return selected, output.getvalue(), prompt.getvalue()
+
+    def test_without_fzf_the_entries_are_numbered_and_chosen_by_number(self):
+        selected, output, prompt = self.select_by_number(" 3, 1 ")
+
+        self.assertEqual(selected, [self.entries[0], self.entries[2]])
+        self.assertEqual(
+            prompt.splitlines()[:3], ["1  first/one", "2  second/two", "3  third/three"]
+        )
+        self.assertTrue(prompt.endswith("Open> "), prompt)
+        self.assertEqual(output, "", "the prompt is not a result, so it stays off stdout")
+
+    def test_typed_answers(self):
+        cases = (
+            ("a", [0, 1, 2]),
+            ("A", [0, 1, 2]),
+            ("", []),
+            ("2", [1]),
+            ("2 3", [1, 2]),
+            ("2,2,9,0", [1]),
+            (None, []),
+        )
+        for answer, positions in cases:
+            with self.subTest(answer=answer):
+                selected, _, _ = self.select_by_number(answer)
+                self.assertEqual(selected, [self.entries[position] for position in positions])
+
+    def test_answer_that_is_not_a_list_of_numbers_is_an_error(self):
+        with self.assertRaisesRegex(TrendingError, "Enter numbers separated by commas"):
+            self.select_by_number("first")
+
+
+class OpenTests(unittest.TestCase):
+    """Tests for opening entries in the browser."""
+
+    def open(self, *, opened: bool) -> tuple[str, str, list]:
+        """Open two entries with the browser replaced by a stub that reports `opened`.
+
+        Returns:
+            A tuple of what was printed to stdout, what was printed to stderr, and the URLs
+            handed to the browser.
+        """
+        entries = [repository("owner/project"), developer("alice")]
+        output, errors = StringIO(), StringIO()
+        with (
+            patch.object(picker.webbrowser, "open_new_tab", return_value=opened) as browser,
+            redirect_stdout(output),
+            redirect_stderr(errors),
+        ):
+            picker.open_entries(entries)
+        urls = [call.args[0] for call in browser.call_args_list]
+        return output.getvalue(), errors.getvalue(), urls
+
+    def test_each_entry_is_announced_and_opened(self):
+        output, errors, urls = self.open(opened=True)
+
+        self.assertEqual(urls, ["https://github.com/owner/project", "https://github.com/alice"])
+        self.assertEqual(
+            output, "Opening https://github.com/owner/project\nOpening https://github.com/alice\n"
+        )
+        self.assertEqual(errors, "")
+
+    def test_browser_that_could_not_be_started_is_reported(self):
+        _, errors, _ = self.open(opened=False)
+
+        self.assertEqual(
+            errors.splitlines(),
+            [
+                "trending-new: no browser could be opened for https://github.com/owner/project",
+                "trending-new: no browser could be opened for https://github.com/alice",
+            ],
+        )
+
+
+class LibraryPathTests(unittest.TestCase):
+    """Tests for hiding the standalone executable's library path from other programs."""
+
+    def inside(self, environment: dict[str, str], *, frozen: bool) -> tuple[str | None, str | None]:
+        """Return `LD_LIBRARY_PATH` as seen inside the block and after it.
+
+        Args:
+            environment: The variables the process starts with.
+            frozen: Whether to pretend to be the standalone executable.
+        """
+        with (
+            patch.dict(os.environ, environment, clear=True),
+            patch.object(sys, "frozen", new=frozen, create=True),
+        ):
+            with picker.system_library_path():
+                during = os.environ.get("LD_LIBRARY_PATH")
+            return during, os.environ.get("LD_LIBRARY_PATH")
+
+    def test_standalone_executable_restores_the_original_path_for_the_block(self):
+        environment = {"LD_LIBRARY_PATH": BUNDLE, "LD_LIBRARY_PATH_ORIG": "/usr/local/lib"}
+
+        self.assertEqual(self.inside(environment, frozen=True), ("/usr/local/lib", BUNDLE))
+
+    def test_standalone_executable_removes_a_path_that_was_not_set_before(self):
+        self.assertEqual(self.inside({"LD_LIBRARY_PATH": BUNDLE}, frozen=True), (None, BUNDLE))
+
+    def test_path_comes_back_when_the_block_fails(self):
+        with (
+            patch.dict(os.environ, {"LD_LIBRARY_PATH": BUNDLE}, clear=True),
+            patch.object(sys, "frozen", new=True, create=True),
+        ):
+            with self.assertRaises(RuntimeError), picker.system_library_path():
+                raise RuntimeError
+            self.assertEqual(os.environ["LD_LIBRARY_PATH"], BUNDLE)
+
+    def test_ordinary_installation_leaves_the_path_alone(self):
+        environment = {"LD_LIBRARY_PATH": "/opt/lib", "LD_LIBRARY_PATH_ORIG": "/usr/local/lib"}
+
+        self.assertEqual(self.inside(environment, frozen=False), ("/opt/lib", "/opt/lib"))
+        self.assertEqual(self.inside({}, frozen=True), (None, None))
+
+
+if __name__ == "__main__":
+    unittest.main()
