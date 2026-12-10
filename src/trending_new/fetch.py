@@ -11,7 +11,7 @@ from urllib.parse import quote
 import requests
 from bs4 import BeautifulSoup, Tag
 
-from trending_new import __version__
+from trending_new import PROJECT_URL, __version__
 from trending_new.errors import TrendingError
 from trending_new.models import Entry, Page, without_control_characters
 
@@ -266,6 +266,7 @@ def parse_repositories(document: BeautifulSoup, page: Page) -> list[Entry]:
         if "have any trending repositories for your choices" not in page_text:
             raise TrendingError(
                 "GitHub returned no repositories; its page structure may have changed."
+                f" Please report it at {PROJECT_URL}/issues."
             )
     return entries
 
@@ -304,7 +305,10 @@ def parse_developers(document: BeautifulSoup) -> list[Entry]:
             )
         )
     if not entries:
-        raise TrendingError("GitHub returned no developers; its page structure may have changed.")
+        raise TrendingError(
+            "GitHub returned no developers; its page structure may have changed."
+            f" Please report it at {PROJECT_URL}/issues."
+        )
     return entries
 
 

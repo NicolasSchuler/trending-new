@@ -1,6 +1,6 @@
 # Build standalone executables with PyInstaller and publish them as a GitHub Release.
 # Triggered by pushing a version tag that matches `__version__` in `src/trending_new/__init__.py`,
-# e.g. `git tag v0.2.0 && git push origin v0.2.0`.
+# e.g. `git tag v<version> && git push origin v<version>`; see CONTRIBUTING.md.
 # Every job installs exactly the dependency versions recorded in `uv.lock`.
 name: Release
 
@@ -80,7 +80,8 @@ jobs:
       - name: Package
         run: |
           archive="trending-new-${{ matrix.target }}.tar.gz"
-          tar -czf "$archive" -C dist trending-new
+          # The licences travel with the executable; installs extract only `trending-new`.
+          tar -czf "$archive" LICENSE THIRD_PARTY_NOTICES.md -C dist trending-new
           echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v7
         with:
@@ -107,3 +108,4 @@ jobs:
         run: >
           gh release create "$GITHUB_REF_NAME" artifacts/*
           --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+          --notes "What changed: https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/CHANGELOG.md"

@@ -16,7 +16,7 @@ from io import StringIO
 from unittest.mock import MagicMock, Mock, patch
 
 from tests.support import StateTestCase, developer, repository
-from trending_new import __version__, cli, fetch, motion, picker, store
+from trending_new import PROJECT_URL, __version__, cli, fetch, motion, picker, store
 from trending_new.errors import TrendingError
 from trending_new.models import Entry, Page
 
@@ -158,7 +158,7 @@ class FetchCommandTests(CliTestCase):
         self.assertEqual(self.seen_identifiers(), {"owner/shared", "owner/weekly", "owner/monthly"})
         self.assertEqual(
             second.stdout,
-            "Nothing new · 3 repositories checked across 3 ranges · last new entry just now\n",
+            "Nothing new · 3 repositories checked across 3 lists · last new entry just now\n",
         )
 
     def test_one_range_is_fetched_per_language_with_the_spoken_language(self):
@@ -637,6 +637,8 @@ class UsageTests(CliTestCase):
         self.assertEqual(self.run_cli("weekly", "--help").stdout, overview)
         for expected in ("trending-new history [options]", "commands:", "--peek", "NO_COLOR"):
             self.assertIn(expected, overview)
+        self.assertIn(f"{PROJECT_URL}/blob/v{__version__}/docs/guide.md", overview)
+        self.assertIn(f"{PROJECT_URL}/issues", overview)
         self.assertNotIn("--limit", overview)
         self.assertIn("usage: trending-new history", history)
         self.assertIn("--search TEXT", history)

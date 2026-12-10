@@ -1,12 +1,15 @@
 [build-system]
-requires = ["hatchling>=1.25"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
 name = "trending-new"
 dynamic = ["version"]
-description = "Show GitHub Trending entries that have not been displayed before."
+description = "GitHub Trending in your terminal, minus everything it has already shown you."
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Nicolas Schuler" }]
 requires-python = ">=3.11"
 dependencies = [
     "beautifulsoup4>=4.12,<5",

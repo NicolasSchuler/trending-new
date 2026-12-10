@@ -78,9 +78,16 @@ class LauncherTests(unittest.TestCase):
         shutil.copytree(
             CHECKOUT / "src" / "trending_new", package, ignore=shutil.ignore_patterns("__pycache__")
         )
-        (package / "__init__.py").write_text(
-            f'"""A marked copy."""\n\n__version__ = "{MARKER_VERSION}"\n', encoding="utf-8"
+        # Only the version changes, so the copy keeps whatever else the package defines.
+        init = package / "__init__.py"
+        marked, replaced = re.subn(
+            r'^__version__ = ".*"$',
+            f'__version__ = "{MARKER_VERSION}"',
+            init.read_text(encoding="utf-8"),
+            flags=re.MULTILINE,
         )
+        self.assertEqual(replaced, 1, "the package must define __version__ on one line")
+        init.write_text(marked, encoding="utf-8")
         self.launcher = self.checkout / "trending-new"
         shutil.copy2(LAUNCHER, self.launcher)
 

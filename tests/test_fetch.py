@@ -8,7 +8,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from tests.support import repository, saved_page
-from trending_new import __version__, fetch
+from trending_new import PROJECT_URL, __version__, fetch
 from trending_new.errors import TrendingError
 from trending_new.models import Page
 
@@ -141,8 +141,9 @@ class ParseRepositoriesTests(unittest.TestCase):
         self.assertEqual(len(entries), 3)
 
     def test_page_without_rows_or_blank_state_is_a_structure_error(self):
-        with self.assertRaisesRegex(TrendingError, "page structure may have changed"):
+        with self.assertRaisesRegex(TrendingError, "page structure may have changed") as raised:
             fetch.parse_repositories(document("<h2>Unexpected response</h2>"), DAILY)
+        self.assertIn(f"{PROJECT_URL}/issues", str(raised.exception))
 
 
 class ParseDevelopersTests(unittest.TestCase):
@@ -179,8 +180,9 @@ class ParseDevelopersTests(unittest.TestCase):
         self.assertEqual([entry.identifier for entry in developers], ["alice"])
 
     def test_page_without_developers_is_a_structure_error(self):
-        with self.assertRaisesRegex(TrendingError, "page structure may have changed"):
+        with self.assertRaisesRegex(TrendingError, "page structure may have changed") as raised:
             fetch.parse_developers(document("<h2>Unexpected response</h2>"))
+        self.assertIn(f"{PROJECT_URL}/issues", str(raised.exception))
 
 
 def response(

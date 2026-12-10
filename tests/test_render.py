@@ -455,7 +455,7 @@ class NothingNewTests(unittest.TestCase):
 
         self.assertEqual(
             self.line(all_ranges, 46, self.NOW - timedelta(days=2)),
-            "Nothing new · 46 repositories checked across 3 ranges · last new entry 2 days ago",
+            "Nothing new · 46 repositories checked across 3 lists · last new entry 2 days ago",
         )
 
     def test_names_the_filters_of_a_single_range(self):
@@ -471,7 +471,7 @@ class NothingNewTests(unittest.TestCase):
         pages = [Page("developer", r) for r in ("daily", "weekly", "monthly")]
 
         self.assertEqual(
-            self.line(pages, 25, None), "Nothing new · 25 developers checked across 3 ranges"
+            self.line(pages, 25, None), "Nothing new · 25 developers checked across 3 lists"
         )
 
     def test_only_the_verdict_is_emphasised(self):
@@ -485,7 +485,7 @@ class NothingNewTests(unittest.TestCase):
         pages = [Page("repository", r, "python", "en") for r in ("daily", "weekly", "monthly")]
         last_new = self.NOW - timedelta(days=2)
         full = (
-            "Nothing new · 46 repositories checked across 3 ranges · python · spoken language en"
+            "Nothing new · 46 repositories checked across 3 lists · python · spoken language en"
             " · last new entry 2 days ago"
         )
         without_scope = "Nothing new · 46 repositories checked · last new entry 2 days ago"
@@ -505,7 +505,7 @@ class NothingNewTests(unittest.TestCase):
 
         self.assertEqual(
             self.line(all_ranges, 46, self.NOW - timedelta(days=2), width=80),
-            "Nothing new · 46 repositories checked · last new entry 2 days ago",
+            "Nothing new · 46 repositories checked across 3 lists · last new entry 2 days ago",
         )
 
     def test_empty_pages_are_not_called_nothing_new(self):

@@ -410,7 +410,7 @@ def nothing_new_line(
 
     Returns:
         A line saying what was checked and how long ago something new last appeared, or that
-        GitHub lists nothing for the filters when `checked` is zero. It leaves out the ranges
+        GitHub lists nothing for the filters when `checked` is zero. It leaves out the lists
         and filters, and then the count, when it would not fit on one line otherwise.
     """
     kind = pages[0].kind
@@ -423,7 +423,7 @@ def nothing_new_line(
         )
     counted = f"{checked} {kind_noun(kind, checked)} checked"
     ranges = list(dict.fromkeys(page.time_range for page in pages))
-    scope = [counted + (f" across {len(ranges)} ranges" if len(ranges) > 1 else "")]
+    scope = [counted + (f" across {len(ranges)} lists" if len(ranges) > 1 else "")]
     languages = list(dict.fromkeys(page.language for page in pages if page.language))
     if languages:
         scope.append(", ".join(languages))

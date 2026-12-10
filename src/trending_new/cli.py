@@ -9,7 +9,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from trending_new import __version__, fetch, motion, picker, render, store
+from trending_new import PROJECT_URL, __version__, fetch, motion, picker, render, store
 from trending_new.errors import TrendingError
 from trending_new.models import RANGES, Entry, Kind, Page, TimeRange
 
@@ -80,7 +80,10 @@ _OPTIONS = (
         "--language",
         {
             "fetch": "only repositories in this language, e.g. python or rust; repeat to combine",
-            "history": "only entries in this language, ignoring case; repeat to combine",
+            "history": (
+                "only entries in this language, ignoring case; spaces match hyphens;"
+                " repeat to combine"
+            ),
         },
         {"action": "append", "metavar": "NAME", "type": _filter_value},
     ),
@@ -100,7 +103,7 @@ _OPTIONS = (
     ),
     _Option(
         "--peek",
-        {"fetch": "show new entries without recording them, so they appear again next time"},
+        {"fetch": "show new entries without recording them, so they stay new"},
         {"action": "store_true"},
     ),
     _Option(
@@ -111,7 +114,14 @@ _OPTIONS = (
         },
         {"action": "store_true"},
     ),
-    _Option("--json", {"fetch": _JSON_HELP, "history": _JSON_HELP}, {"action": "store_true"}),
+    _Option(
+        "--json",
+        {
+            "fetch": f"{_JSON_HELP}; entries are still recorded unless --peek",
+            "history": f"{_JSON_HELP}; --limit applies too",
+        },
+        {"action": "store_true"},
+    ),
     _Option(
         "--search",
         {"history": "only entries whose name or description contains TEXT, ignoring case"},
@@ -136,7 +146,7 @@ commands:
   all                      check the daily, weekly, and monthly lists (the default)
   daily, weekly, monthly   check one list
   history                  list what was shown before; see `{PROGRAM} history --help`
-  forget                   show entries again next time; see `{PROGRAM} forget --help`""",
+  forget                   make entries new again; see `{PROGRAM} forget --help`""",
     "history": """\
 List the entries that were shown before, newest first, grouped by day. Stars and gains
 are the values recorded when an entry was first shown, not current ones.""",
@@ -147,16 +157,20 @@ Remove entries from the history so that they are shown again when they next tren
 _EPILOGS: dict[CommandGroup, str] = {
     "fetch": f"""\
 examples:
-  {PROGRAM}                                 everything new since the last run
+  {PROGRAM}                                 everything you have not been shown yet
   {PROGRAM} daily --language python --open  new Python repositories; pick some to open
   {PROGRAM} --peek --json                   look without recording, as JSON
   {PROGRAM} history --search agent          find something that was shown earlier
-  {PROGRAM} forget owner/repo               show a repository again next time
+  {PROGRAM} forget owner/repo               make a repository new again
 
 environment:
   {motion.MOTION_VARIABLE}   "off" hides the progress line; "reveal" also eases results in
   NO_COLOR              any non-empty value turns colour off
-  XDG_DATA_HOME         where the history is kept (default: ~/.local/share)""",
+  XDG_DATA_HOME         base directory for the history (default: ~/.local/share)
+
+documentation and bug reports:
+  {PROJECT_URL}/blob/v{__version__}/docs/guide.md
+  {PROJECT_URL}/issues""",
     "history": f"""\
 examples:
   {PROGRAM} history --limit 10
