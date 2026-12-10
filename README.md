@@ -2,7 +2,7 @@
 
 **GitHub Trending in your terminal, minus everything it has already shown you.**
 
-![A dark terminal window running trending-new twice. The first run lists four new repositories, three from the daily list and one from the weekly list, each with a coloured language dot, its total stars, and the stars it gained. The second run prints "Nothing new · 47 repositories checked across 3 lists".](docs/demo.svg)
+![A dark terminal window running trending-new twice. The first run lists four new repositories, three from the daily list and one from the weekly list, each with a coloured language dot, its total stars, and the stars it gained. The second run prints "Nothing new · 47 repositories checked across 3 lists · last new entry just now".](docs/demo.svg)
 
 *Run it twice in a row: the second run has nothing new to show. The repositories in the picture are made up.*
 

@@ -85,6 +85,7 @@ def write_svg(path: Path) -> None:
         for page in pages
         if (found := [entry for entry in DEMO if entry.trending_range == page.time_range])
     ]
+    # Empty environment so TERM=dumb or COLUMNS on the caller's machine cannot override width.
     console = Console(
         record=True,
         width=WIDTH + 2 * PADDING,
@@ -93,6 +94,7 @@ def write_svg(path: Path) -> None:
         color_system="truecolor",
         no_color=False,
         highlight=False,
+        _environ={},
     )
     prompt = Text.assemble(("$ ", "bold green"), ("trending-new", "bold"))
     now = datetime(2026, 1, 1, tzinfo=UTC)

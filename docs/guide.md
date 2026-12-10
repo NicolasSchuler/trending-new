@@ -63,10 +63,10 @@ Each release has a `SHA256SUMS` file. To check the archive before unpacking it, 
 ```bash
 curl -fLO "https://github.com/NicolasSchuler/trending-new/releases/latest/download/trending-new-$target.tar.gz"
 curl -fLO "https://github.com/NicolasSchuler/trending-new/releases/latest/download/SHA256SUMS"
-shasum -a 256 -c --ignore-missing SHA256SUMS      # or, on Linux: sha256sum -c --ignore-missing SHA256SUMS
+shasum -a 256 -c --ignore-missing SHA256SUMS
 ```
 
-The check prints `OK` after the archive's name. Only if it does, unpack the executable:
+On Linux, use `sha256sum -c --ignore-missing SHA256SUMS` for the last line. The check prints `OK` after the archive's name. Only if it does, unpack the executable:
 
 ```bash
 mkdir -p ~/.local/bin
