@@ -32,7 +32,7 @@ path = "src/trending_new/__init__.py"
 packages = ["src/trending_new"]
 
 [tool.pyright]
-include = ["src", "tests"]
+include = ["src", "tests", "docs"]
 pythonVersion = "3.11"
 venvPath = "."
 venv = ".venv"
