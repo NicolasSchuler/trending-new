@@ -1,0 +1,56 @@
+"""Test the domain rules shared by the external adapters."""
+
+import unittest
+from dataclasses import replace
+
+from tests.support import developer, repository
+from trending_new.models import Page, entry_key, valid_identifier
+
+
+class ModelTests(unittest.TestCase):
+    """Check that impossible page and entry combinations are rejected."""
+
+    def test_only_plain_paths_are_valid(self):
+        for name in ("../project", "a/..", "repo", "a/b/c", "https://github.com/x/y", "bad/\x1b"):
+            self.assertFalse(valid_identifier("repository", name))
+        self.assertFalse(valid_identifier("developer", "owner/project"))
+        self.assertTrue(valid_identifier("repository", "org/.github"))
+
+    def test_identity_combines_kind_and_normalized_spelling(self):
+        self.assertEqual(repository("X/Project").key, repository("x/project").key)
+        self.assertEqual(entry_key("repository", "Aü/Repo"), entry_key("repository", "aü/repo"))
+        self.assertNotEqual(entry_key("repository", "Ü/repo"), entry_key("repository", "ü/repo"))
+        self.assertNotEqual(entry_key("developer", "x"), entry_key("repository", "x"))
+
+    def test_invalid_links_and_metrics_are_rejected(self):
+        with self.assertRaises(ValueError):
+            replace(repository("a/b"), url="https://github.com/a/c")
+        with self.assertRaises(ValueError):
+            replace(developer("alice"), stars=0)
+        with self.assertRaises(ValueError):
+            replace(repository("a/b"), popular_repo="a/c")
+        with self.assertRaises(ValueError):
+            replace(repository("a/b"), trending_range="yearly")
+        with self.assertRaises(ValueError):
+            replace(repository("a/b"), kind="unrecognized")
+        with self.assertRaises(ValueError):
+            developer("alice", popular_repo="not-a-repository")
+
+    def test_page_rejects_empty_or_inapplicable_filters(self):
+        with self.assertRaises(ValueError):
+            Page("developer", "daily", "python")
+        with self.assertRaises(ValueError):
+            Page("developer", "weekly", spoken_language="en")
+        with self.assertRaises(ValueError):
+            Page("repository", "daily", "   ")
+
+    def test_page_rejects_unknown_kinds_and_lists(self):
+        daily = Page("repository", "daily")
+        with self.assertRaises(ValueError):
+            replace(daily, kind="unknown")
+        with self.assertRaises(ValueError):
+            replace(daily, time_range="yearly")
+
+
+if __name__ == "__main__":
+    unittest.main()

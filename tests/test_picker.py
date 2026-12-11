@@ -107,6 +107,26 @@ class SelectionTests(unittest.TestCase):
         for option in ("--multi", "--height=60%", "--layout=reverse", "--with-nth=2.."):
             self.assertIn(option, command)
 
+    def test_only_exact_submitted_records_can_be_selected(self):
+        labels = picker.picker_labels(self.entries, with_range=False)
+        defaults = {"FZF_DEFAULT_OPTS": "--print-query", "FZF_DEFAULT_OPTS_FILE": "options"}
+        with patch.dict(os.environ, defaults):
+            selected, run = self.select_with_fzf(0, f"2\n0\t{labels[2]}\n1\t{labels[1]}\n")
+        self.assertEqual(selected, [self.entries[1]])
+        self.assertTrue(defaults.keys().isdisjoint(run.call_args.kwargs["env"]))
+
+    def test_fzf_startup_error_is_reported(self):
+        with (
+            patch.object(picker.shutil, "which", return_value=FZF),
+            patch.object(subprocess, "run", side_effect=FileNotFoundError),
+            self.assertRaisesRegex(TrendingError, "Could not run fzf"),
+        ):
+            picker.select_entries(self.entries, with_range=False)
+
+    def test_mixed_kinds_are_rejected_before_selection(self):
+        with self.assertRaises(ValueError):
+            picker.select_entries([self.entries[0], developer("alice")], with_range=False)
+
     def test_only_the_selection_is_captured_so_fzf_can_draw_and_report_errors(self):
         _, run = self.select_with_fzf(0)
 
@@ -173,9 +193,29 @@ class SelectionTests(unittest.TestCase):
         with self.assertRaisesRegex(TrendingError, "Enter numbers separated by commas"):
             self.select_by_number("first")
 
+    def test_input_failure_is_reported_as_a_picker_error(self):
+        with (
+            patch.object(picker.shutil, "which", return_value=None),
+            patch.object(sys, "stdin") as terminal,
+            redirect_stderr(StringIO()),
+            self.assertRaisesRegex(TrendingError, "Could not read the selection"),
+        ):
+            terminal.readline.side_effect = OSError("input unavailable")
+            picker.select_entries(self.entries, with_range=False)
+
 
 class OpenTests(unittest.TestCase):
     """Tests for opening entries in the browser."""
+
+    def test_browser_startup_error_is_a_warning(self):
+        errors = StringIO()
+        with (
+            patch.object(picker.webbrowser, "open_new_tab", side_effect=OSError),
+            redirect_stderr(errors),
+            redirect_stdout(StringIO()),
+        ):
+            picker.open_entries([repository("owner/project")])
+        self.assertIn("no browser could be opened", errors.getvalue())
 
     def open(self, *, opened: bool) -> tuple[str, str, list]:
         """Open two entries with the browser replaced by a stub that reports `opened`.

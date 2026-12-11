@@ -4,6 +4,20 @@ User-visible changes in each release of trending-new, newest first.
 
 ## Unreleased
 
+- A terminal width of zero now falls back to 80 columns. Long developer logins wrap with their details below on very narrow screens.
+- If saving history fails after printing, a warning explains that the entries may appear again.
+- `--peek` no longer creates the history or upgrades it. An unsupported newer database format is reported before use.
+- History now shows only the earliest entry when older versions recorded several spellings of a name. The other rows are retained until `forget` removes them together. Repeated spellings in one `forget` command count once.
+- History counts and results use the same snapshot. Large histories use indexed lookups and share column measurements across sections.
+- Local commands start faster by loading the network libraries only for fetches. `history --json` skips the total count, and `forget` uses indexes for both current and older spellings.
+- On older histories, `--peek` now reports the same last new entry as an upgraded history. When two spellings have the same timestamp, the first one recorded wins.
+- On older Python versions, `forget` now respects a leading `--` before an identifier that looks like an option.
+- Star counts too large to record are treated as missing. Very long numeric `Retry-After` headers are capped at the usual maximum delay.
+- A page with results must confirm the requested language filters, including GitHub language aliases. Empty filtered language pages are recognised as having nothing trending. A failed fetch stops pending pages and cancels retry waits.
+- The picker ignores inherited fzf options that could change its output and only opens entries from the supplied choices.
+- Invalid certificate paths, output failures, unavailable pickers, and oversized history limits now give concise diagnostics.
+- Source installations require Rich 14.3.0 or later within the 14 series.
+
 ## 0.2.0 - unreleased
 
 ### Added

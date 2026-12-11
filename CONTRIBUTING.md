@@ -42,7 +42,7 @@ export XDG_DATA_HOME=$(mktemp -d)
 
 ## Checks
 
-There is no CI, so these local checks are the only gate. Run them before each commit:
+The [checks workflow](.github/workflows/checks.yml) runs the offline tests on Python 3.11 and 3.15 for branch pushes and pull requests. The Python 3.11 job also reports branch coverage and checks lint, formatting, types, and the lowest available versions of the direct dependencies. Run these checks locally before each commit.
 
 ```bash
 uv run python -m unittest      # tests; nothing touches the network or your history
@@ -52,13 +52,22 @@ uv run pyright                 # types, including docs/demo.py
 uv lock --check                # uv.lock still matches pyproject.toml
 ```
 
+For the same coverage report as the Python 3.11 job, use these commands in place of the ordinary test run.
+
+```bash
+uv run coverage run -m unittest -v
+uv run coverage report --show-missing
+```
+
+The report includes the package in `src/trending_new` and the CLI subprocesses started by the tests. The checkout launcher has separate subprocess tests outside the measured package. Use the ordinary test command for timing because instrumentation adds overhead.
+
 The parsers can break when GitHub changes its Trending page. This test runs them against github.com. It needs the network, and it uses `--peek` and a throwaway history:
 
 ```bash
 TRENDING_NEW_LIVE=1 uv run python -m unittest tests.test_live
 ```
 
-Run it after changing `fetch.py`, and when someone reports a page-structure error.
+Run it after changing `fetch.py` or `parsing.py`, and when someone reports a page-structure error. To keep requests from using your local GitHub credentials, set `NETRC=/dev/null` for the live check.
 
 ## Tests and fixtures
 
@@ -72,13 +81,21 @@ The package lives in `src/trending_new`:
 
 | Module | What it does |
 |---|---|
-| `cli` | Parses the command line and runs the commands |
-| `fetch` | Requests and parses the Trending pages, with retries, several pages at once |
-| `store` | The SQLite state: what was shown, history, forgetting |
-| `render` | The listing, the headings, the empty state, and the JSON output |
+| `arguments` | Command discovery, validation, help, and typed commands |
+| `cli` | Connects the commands to the terminal, browser, and process exit status |
+| `application` | Plans pages, selects new entries in display order, and coordinates output and recording |
+| `fetch` | Sends HTTP requests, schedules bounded workers, and handles retries |
+| `parsing` | Checks the selected GitHub filters and converts HTML into entries |
+| `store` | SQLite schema upgrades, transactions, candidate lookup, history, and forgetting |
+| `formatting` | Count formatting, symbols, and display names shared by the picker and listing |
+| `render` | Shared column measurements, terminal layout, and explicit JSON fields |
 | `motion` | The progress line and the optional reveal |
 | `picker` | Choosing entries with `fzf` or by number, and opening them |
-| `models`, `errors` | The entry and page types, and the error that is reported without a traceback |
+| `models`, `errors` | Entry identity, validated entries and pages, retry events, and user-facing failures |
+
+Keep network requests and browser interaction outside the recording transaction. The writer passed to `application.show_new_entries` must flush before returning. An exception while writing rolls back the insert. A failed commit after delivery must warn that entries may reappear. A peek closes its read transaction before printing.
+
+Use the shared identity rules for GitHub names. A migration must preserve the earliest recorded spelling and values and retain any later case variants until the user forgets the name.
 
 `__init__.py` holds `__version__` and `PROJECT_URL`, and `__main__.py` starts the tool for `python -m trending_new` and for the executables. Outside the package, `trending-new` is the launcher for checkouts, and `docs/demo.py` draws the README picture.
 
@@ -94,7 +111,7 @@ The package lives in `src/trending_new`:
 
 Rules:
 
-- Option text lives only in `src/trending_new/cli.py`, in `_OPTIONS`, `_DESCRIPTIONS`, and `_EPILOGS`. The docs use options inside tasks and name the help screens. They never restate a default and never paste help output.
+- Option text lives only in `src/trending_new/arguments.py`, in `_OPTIONS`, `_DESCRIPTIONS`, and `_EPILOGS`. The docs use options inside tasks and name the help screens. They never restate a default and never paste help output.
 - Change the docs in the same commit as the behaviour they describe. Nothing compares the docs with the code, so this rule is the only guard.
 - Add a line under "Unreleased" in `CHANGELOG.md` for every change a user can notice.
 - In user-facing text, call daily, weekly, and monthly "lists". The JSON field `trending_range` is the exception, and the reference explains it once.

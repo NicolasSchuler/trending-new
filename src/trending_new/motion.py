@@ -12,8 +12,7 @@ from rich.console import Console, RenderableType
 from rich.live import Live
 from rich.text import Text
 
-from trending_new.fetch import FETCH_ATTEMPTS, Retry
-from trending_new.models import Page
+from trending_new.models import Page, Retry
 
 MOTION_VARIABLE = "TRENDING_NEW_MOTION"
 """Environment variable that turns motion off (`off`) or adds the eased reveal (`reveal`)."""
@@ -108,7 +107,7 @@ def retry_note(retry: Retry) -> str:
     """Describe an upcoming retry in one plain line, for output that cannot redraw."""
     return (
         f"Retrying {retry.page.label} in {retry.delay:g}s "
-        f"(attempt {retry.next_attempt} of {FETCH_ATTEMPTS}): {retry.reason}."
+        f"(attempt {retry.next_attempt} of {retry.max_attempts}): {retry.reason}."
     )
 
 

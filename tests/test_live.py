@@ -70,7 +70,7 @@ class LiveSmokeTests(unittest.TestCase):
             self.assertNotEqual(record["description"].casefold(), record["identifier"].casefold())
 
     def test_known_language_is_accepted_whatever_its_spelling(self):
-        for language in ("python", "Jupyter Notebook", "c++"):
+        for language in ("python", "Jupyter Notebook", "c++", "cpp", "cobol"):
             with self.subTest(language=language):
                 result = self.run_tool("daily", "--language", language)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -85,6 +85,11 @@ class LiveSmokeTests(unittest.TestCase):
                 result = self.run_tool("daily", *arguments)
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(message, result.stderr)
+
+    def test_combined_language_filters_are_accepted(self):
+        result = self.run_tool("daily", "--language", "python", "--spoken-language", "en")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsInstance(json.loads(result.stdout), list)
 
 
 if __name__ == "__main__":

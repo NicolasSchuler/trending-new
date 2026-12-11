@@ -44,9 +44,11 @@ def main():
     try:
         # Imported here because it only works once the interpreter and the path are right.
         from trending_new.cli import main as run  # noqa: PLC0415
+
+        # Fetch commands load their HTTP and HTML dependencies during dispatch.
+        run()
     except ImportError as error:
         sys.exit("trending-new cannot start: {}. {}".format(error, setup_hint))
-    run()
 
 
 if __name__ == "__main__":

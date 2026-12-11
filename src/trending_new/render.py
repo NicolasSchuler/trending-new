@@ -3,7 +3,7 @@
 import json
 import re
 from collections.abc import Sequence
-from dataclasses import asdict
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from itertools import groupby
 
@@ -15,22 +15,25 @@ from rich.style import Style
 from rich.table import Table
 from rich.text import Text
 
-from trending_new.models import Entry, Kind, Page
+from trending_new.formatting import (
+    GAIN_GLYPH,
+    RANGE_SUFFIXES,
+    STARS_GLYPH,
+    display_name,
+    format_count,
+)
+from trending_new.models import Entry, Kind, Page, github_url
 
 MAX_WIDTH = 100
 """Widest the output gets, so names and their metrics stay close on wide terminals."""
 
 COLUMN_GAP = "   "
 LANGUAGE_DOT = "●"
-STARS_GLYPH = "★"
-GAIN_GLYPH = "↑"
 
 RANGE_PERIODS = {"daily": "today", "weekly": "this week", "monthly": "this month"}
-RANGE_SUFFIXES = {"daily": "day", "weekly": "wk", "monthly": "mo"}
 
 _WIDEST_RANGE_SUFFIX = max(len(f" / {suffix}") for suffix in RANGE_SUFFIXES.values())
 _HEX_COLOR = re.compile(r"#[0-9a-f]{6}")
-_THOUSAND = 1_000
 _SECONDS_PER_MINUTE = 60
 _SECONDS_PER_HOUR = 3_600
 _SECONDS_PER_DAY = 86_400
@@ -46,7 +49,11 @@ def make_console(*, stderr: bool = False) -> Console:
     Returns:
         The configured console.
     """
-    return Console(stderr=stderr, highlight=False)
+    console = Console(stderr=stderr, highlight=False)
+    # Rich silently emits no text at width zero. A fetch would still record those entries.
+    if console.width < 1:
+        console.width = 80
+    return console
 
 
 def plural(count: int, singular: str, several: str) -> str:
@@ -59,25 +66,6 @@ def kind_noun(kind: Kind, count: int) -> str:
     if kind == "developer":
         return "developer" if count == 1 else "developers"
     return "repository" if count == 1 else "repositories"
-
-
-def format_count(value: int) -> str:
-    """Format a count compactly, e.g. 950, 1.5k, 2k, or 3.1m.
-
-    Args:
-        value: The count.
-
-    Returns:
-        The plain number below 1,000; otherwise the value rounded to one decimal with a k,
-        m, or b suffix. Values that round up to a full thousand move to the next suffix.
-    """
-    if value < _THOUSAND:
-        return str(value)
-    for divisor, suffix in ((1_000, "k"), (1_000_000, "m")):
-        scaled = round(value / divisor, 1)
-        if scaled < _THOUSAND:
-            return f"{scaled:g}{suffix}"
-    return f"{round(value / 1_000_000_000, 1):g}b"
 
 
 def relative_time(then: datetime, now: datetime) -> str:
@@ -117,13 +105,32 @@ def _language_style(color: str | None) -> Style:
     return Style(dim=True)
 
 
-def display_name(developer: Entry) -> str:
-    """Return a developer's display name, or nothing when it merely repeats the login.
+@dataclass(frozen=True)
+class RepositoryColumns:
+    """Shared column measurements for all repository sections in an output."""
 
-    Earlier releases stored the login in its place.
-    """
-    repeats_login = developer.description.casefold() == developer.identifier.casefold()
-    return "" if repeats_login else developer.description
+    name: int
+    language: int
+    stars: int
+    gain: int
+    has_suffix: bool
+
+    @classmethod
+    def measure(cls, entries: Sequence[Entry], *, with_range: bool = False) -> "RepositoryColumns":
+        """Measure rendered cell widths, omitting columns with no values."""
+        return cls(
+            name=max((cell_len(e.identifier) for e in entries), default=0),
+            language=max((cell_len(e.language or "") for e in entries), default=0),
+            stars=max(
+                (len(format_count(e.stars)) for e in entries if e.stars is not None), default=0
+            ),
+            gain=max(
+                (len(format_count(e.gained_stars)) for e in entries if e.gained_stars is not None),
+                default=0,
+            ),
+            has_suffix=with_range
+            and any(e.gained_stars is not None and e.trending_range for e in entries),
+        )
 
 
 class EntryList:
@@ -138,9 +145,7 @@ class EntryList:
         entries: The repositories to list.
         with_range: Whether each gain names its range, as in "↑ 1.2k / wk". Use it when the
             entries come from different ranges.
-        sized_for: The repositories whose values size the columns and decide the layout.
-            Pass the entries of every list in one output so that the lists line up; the
-            default is `entries`.
+        columns: Optional measurements shared by the sections of a listing.
     """
 
     def __init__(
@@ -148,60 +153,42 @@ class EntryList:
         entries: Sequence[Entry],
         *,
         with_range: bool = False,
-        sized_for: Sequence[Entry] | None = None,
+        columns: RepositoryColumns | None = None,
     ) -> None:
-        """Measure the columns."""
-        self.entries = list(entries)
-        measured = self.entries if sized_for is None else sized_for
-        self._name_width = max((cell_len(entry.identifier) for entry in measured), default=0)
-        self._language_width = max(
-            (cell_len(entry.language or "") for entry in measured), default=0
-        )
-        self._stars_width = max(
-            (len(format_count(entry.stars)) for entry in measured if entry.stars is not None),
-            default=0,
-        )
-        self._gain_width = max(
-            (
-                len(format_count(entry.gained_stars))
-                for entry in measured
-                if entry.gained_stars is not None
-            ),
-            default=0,
-        )
-        self._has_suffix = with_range and any(
-            entry.gained_stars is not None and entry.trending_range for entry in measured
-        )
+        """Reuse the listing's measurements or size a standalone list."""
+        self.entries = entries
+        self.columns = columns or RepositoryColumns.measure(entries, with_range=with_range)
 
     def _metrics(self, entry: Entry) -> Text:
         """Build the padded language, stars, and gain cells of one entry."""
         cells: list[Text] = []
-        if self._language_width:
+        if self.columns.language:
             cell = Text()
             if entry.language:
                 cell.append(f"{LANGUAGE_DOT} ", style=_language_style(entry.language_color))
                 cell.append(entry.language, style="dim")
-            cell.align("left", self._language_width + 2)
+            cell.align("left", self.columns.language + 2)
             cells.append(cell)
-        if self._stars_width:
+        if self.columns.stars:
             cell = Text()
             if entry.stars is not None:
                 cell.append(f"{STARS_GLYPH} ", style="dim")
-                cell.append(format_count(entry.stars).rjust(self._stars_width), style="dim")
-            cell.align("left", self._stars_width + 2)
+                cell.append(format_count(entry.stars).rjust(self.columns.stars), style="dim")
+            cell.align("left", self.columns.stars + 2)
             cells.append(cell)
-        if self._gain_width:
+        if self.columns.gain:
             cell = Text()
             if entry.gained_stars is not None:
                 cell.append(f"{GAIN_GLYPH} ", style="green")
                 cell.append(
-                    format_count(entry.gained_stars).rjust(self._gain_width), style="bold green"
+                    format_count(entry.gained_stars).rjust(self.columns.gain), style="bold green"
                 )
                 suffix = RANGE_SUFFIXES.get(entry.trending_range or "", "")
-                if self._has_suffix and suffix:
+                if self.columns.has_suffix and suffix:
                     cell.append(f" / {suffix}", style="dim")
             cell.align(
-                "left", self._gain_width + 2 + (_WIDEST_RANGE_SUFFIX if self._has_suffix else 0)
+                "left",
+                self.columns.gain + 2 + (_WIDEST_RANGE_SUFFIX if self.columns.has_suffix else 0),
             )
             cells.append(cell)
         return Text(COLUMN_GAP).join(cells)
@@ -216,7 +203,7 @@ class EntryList:
             metrics = self._metrics(entry)
             if not metrics.plain.strip():
                 yield name
-            elif self._name_width + len(COLUMN_GAP) + metrics.cell_len <= width:
+            elif self.columns.name + len(COLUMN_GAP) + metrics.cell_len <= width:
                 padding = " " * (width - name.cell_len - metrics.cell_len)
                 yield Text.assemble(name, padding, metrics, no_wrap=True)
             else:
@@ -227,55 +214,68 @@ class EntryList:
                 yield Text(entry.description)
 
 
-class DeveloperList:
-    """Developers as a list: login, display name, and popular repository.
+@dataclass(frozen=True)
+class DeveloperColumns:
+    """Shared column measurements for all developer sections in an output."""
 
-    The three stand side by side when the widest of each fit on one line; otherwise the
-    popular repository moves below the name. The login and the popular repository are
-    hyperlinks. A stored name that merely repeats the login is not shown, and a column that
-    no developer has a value for is left out.
+    login: int
+    name: int
+    repository: int
 
-    Args:
-        entries: The developers to list.
-        sized_for: The developers whose values size the columns and decide the layout.
-            Pass the entries of every list in one output so that the lists line up; the
-            default is `entries`.
-    """
-
-    def __init__(
-        self, entries: Sequence[Entry], *, sized_for: Sequence[Entry] | None = None
-    ) -> None:
-        """Measure the columns."""
-        self.entries = list(entries)
-        measured = self.entries if sized_for is None else sized_for
-        self._login_width = max((cell_len(entry.identifier) for entry in measured), default=0)
-        self._name_width = max((cell_len(display_name(entry)) for entry in measured), default=0)
-        self._repository_width = max(
-            (cell_len(entry.popular_repo or "") for entry in measured), default=0
+    @classmethod
+    def measure(cls, entries: Sequence[Entry]) -> "DeveloperColumns":
+        """Size each column for the widest displayed value."""
+        return cls(
+            login=max((cell_len(e.identifier) for e in entries), default=0),
+            name=max((cell_len(display_name(e)) for e in entries), default=0),
+            repository=max((cell_len(e.popular_repo or "") for e in entries), default=0),
         )
 
+
+class DeveloperList:
+    """Display developers side by side or stack the details when space is limited."""
+
+    def __init__(
+        self, entries: Sequence[Entry], *, columns: DeveloperColumns | None = None
+    ) -> None:
+        """Reuse the listing's measurements or size a standalone list."""
+        self.entries = entries
+        self.columns = columns or DeveloperColumns.measure(entries)
+
+    def _details(self, entry: Entry) -> list[Text]:
+        """Keep an empty cell when another entry needs that column."""
+        details: list[Text] = []
+        if self.columns.name:
+            details.append(Text(display_name(entry)))
+        if self.columns.repository:
+            repository = Text()
+            if entry.popular_repo:
+                link = github_url(entry.popular_repo)
+                repository.append(entry.popular_repo, style=Style(dim=True, link=link))
+            details.append(repository)
+        return details
+
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
-        """Yield the listing as a borderless grid laid out for the width available."""
-        detail_widths = [width for width in (self._name_width, self._repository_width) if width]
-        gaps = len(COLUMN_GAP) * len(detail_widths)
-        beside = self._login_width + sum(detail_widths) + gaps <= options.max_width
+        """Wrap long logins and use all available width for details on very narrow screens."""
+        columns = self.columns
+        if columns.login + len(COLUMN_GAP) >= options.max_width:
+            for index, entry in enumerate(self.entries):
+                if index:
+                    yield Text()
+                yield Text(entry.identifier, style=_name_style(entry.url))
+                yield from (detail for detail in self._details(entry) if detail.plain)
+            return
+        widths = [width for width in (columns.name, columns.repository) if width]
+        beside = columns.login + sum(widths) + len(COLUMN_GAP) * len(widths) <= options.max_width
         grid = Table.grid(padding=(0, len(COLUMN_GAP)))
-        grid.add_column(no_wrap=True, min_width=self._login_width)
+        grid.add_column(no_wrap=True, min_width=columns.login)
         if beside:
-            for width in detail_widths:
+            for width in widths:
                 grid.add_column(no_wrap=True, min_width=width)
         else:
             grid.add_column(overflow="fold")
         for entry in self.entries:
-            details: list[Text] = []
-            if self._name_width:
-                details.append(Text(display_name(entry)))
-            if self._repository_width:
-                repository = Text()
-                if entry.popular_repo:
-                    link = f"https://github.com/{entry.popular_repo}"
-                    repository.append(entry.popular_repo, style=Style(dim=True, link=link))
-                details.append(repository)
+            details = self._details(entry)
             if not beside:
                 details = [Text("\n").join(detail for detail in details if detail.plain)]
             grid.add_row(Text(entry.identifier, style=_name_style(entry.url)), *details)
@@ -298,13 +298,22 @@ class _FirstThatFits:
         yield next(fitting, self._choices[-1])
 
 
-def _listing(
-    kind: Kind, entries: Sequence[Entry], *, with_range: bool, sized_for: Sequence[Entry]
-) -> RenderableType:
-    """Return the listing that suits the kind of the entries."""
+def _columns(
+    kind: Kind, entries: Sequence[Entry], *, with_range: bool
+) -> RepositoryColumns | DeveloperColumns:
+    """Measure once across every group in the output."""
     if kind == "developer":
-        return DeveloperList(entries, sized_for=sized_for)
-    return EntryList(entries, with_range=with_range, sized_for=sized_for)
+        return DeveloperColumns.measure(entries)
+    return RepositoryColumns.measure(entries, with_range=with_range)
+
+
+def _listing(
+    entries: Sequence[Entry], columns: RepositoryColumns | DeveloperColumns
+) -> RenderableType:
+    """Reuse the shared measurements for one section."""
+    if isinstance(columns, DeveloperColumns):
+        return DeveloperList(entries, columns=columns)
+    return EntryList(entries, columns=columns)
 
 
 def _heading(title: str, subtitle: str, short_subtitle: str) -> list[RenderableType]:
@@ -332,7 +341,10 @@ def fetched_view(batches: Sequence[tuple[Page, Sequence[Entry]]]) -> RenderableT
     Returns:
         The sections, separated by blank lines and limited to `MAX_WIDTH` columns.
     """
+    if not batches:
+        return Group()
     shown = [entry for _, entries in batches for entry in entries]
+    columns = _columns(batches[0][0].kind, shown, with_range=False)
     sections: list[RenderableType] = []
     for page, entries in batches:
         if sections:
@@ -350,7 +362,7 @@ def fetched_view(batches: Sequence[tuple[Page, Sequence[Entry]]]) -> RenderableT
             subtitle = f"{count} · {STARS_GLYPH} total stars · {GAIN_GLYPH} gained {period}"
             short_subtitle = f"{count} · {STARS_GLYPH} total · {GAIN_GLYPH} {period}"
         sections.extend(_heading(title, subtitle, short_subtitle))
-        sections.append(_listing(page.kind, entries, with_range=False, sized_for=shown))
+        sections.append(_listing(entries, columns))
     return Constrain(Group(*sections), MAX_WIDTH)
 
 
@@ -381,11 +393,12 @@ def history_view(
     def local_day(entry: Entry) -> date | None:
         return entry.first_seen_at.astimezone().date() if entry.first_seen_at else None
 
+    columns = _columns(kind, entries, with_range=True)
     for index, (day, group) in enumerate(groupby(entries, key=local_day)):
         if index:
             parts.append(Text())
         parts.append(Rule(Text(day_label(day, today), style="bold"), align="left", style="dim"))
-        parts.append(_listing(kind, list(group), with_range=True, sized_for=entries))
+        parts.append(_listing(list(group), columns))
     return Constrain(Group(*parts), MAX_WIDTH)
 
 
@@ -442,19 +455,23 @@ def nothing_new_line(
 def json_text(entries: Sequence[Entry]) -> str:
     """Serialize entries as an indented JSON array.
 
-    Each object holds every `Entry` field. An empty description becomes null and
-    `first_seen_at` an ISO 8601 string. Non-ASCII characters are written as-is.
-
-    Args:
-        entries: The entries to serialize; an empty sequence gives `[]`.
-
-    Returns:
-        The JSON text without a trailing newline.
+    The public fields are listed explicitly so adding an internal field cannot change
+    the output consumed by scripts.
     """
-    records = []
-    for entry in entries:
-        record = asdict(entry)
-        record["description"] = entry.description or None
-        record["first_seen_at"] = entry.first_seen_at.isoformat() if entry.first_seen_at else None
-        records.append(record)
+    records = [
+        {
+            "kind": entry.kind,
+            "identifier": entry.identifier,
+            "url": entry.url,
+            "description": entry.description or None,
+            "language": entry.language,
+            "stars": entry.stars,
+            "gained_stars": entry.gained_stars,
+            "trending_range": entry.trending_range,
+            "popular_repo": entry.popular_repo,
+            "language_color": entry.language_color,
+            "first_seen_at": entry.first_seen_at.isoformat() if entry.first_seen_at else None,
+        }
+        for entry in entries
+    ]
     return json.dumps(records, ensure_ascii=False, indent=2)

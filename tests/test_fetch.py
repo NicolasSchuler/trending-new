@@ -5,184 +5,13 @@ import unittest
 from unittest.mock import patch
 
 import requests
-from bs4 import BeautifulSoup
 
 from tests.support import repository, saved_page
-from trending_new import PROJECT_URL, __version__, fetch
+from trending_new import __version__, fetch
 from trending_new.errors import TrendingError
-from trending_new.models import Page
+from trending_new.models import Page, Retry
 
 DAILY = Page("repository", "daily")
-# The wording, including the typographic apostrophe, is GitHub's.
-BLANK_STATE = (
-    '<div class="blankslate"><h2 class="blankslate-heading">It looks like we don’t have any '  # noqa: RUF001
-    "trending repositories for your choices.</h2></div>"
-)
-
-
-def filter_menu(menu_id: str, selected: str) -> str:
-    """Return the markup of a filter menu that shows `selected` as its current value."""
-    return (
-        f'<details id="{menu_id}"><summary class="select-menu-button btn-link">Filter: '
-        f'<span class="text-bold" data-menu-button=""> {selected} </span></summary></details>'
-    )
-
-
-def document(*parts: str) -> BeautifulSoup:
-    """Parse a page made of the given pieces of markup."""
-    return BeautifulSoup("<main>" + "".join(parts) + "</main>", "html.parser")
-
-
-def repository_row(path: str, extra: str = "") -> str:
-    """Return a minimal repository row whose heading links to `path`."""
-    return f'<article class="Box-row"><h2><a href="{path}">name</a></h2>{extra}</article>'
-
-
-class ParseRepositoriesTests(unittest.TestCase):
-    """Tests for reading repositories from a Trending page."""
-
-    def test_reads_every_field_of_a_saved_page(self):
-        first, second, third = fetch.parse_repositories(saved_page("repositories"), DAILY)
-
-        self.assertEqual(first.kind, "repository")
-        self.assertEqual(first.identifier, "acme/rocket-engine")
-        self.assertEqual(first.url, "https://github.com/acme/rocket-engine")
-        self.assertEqual(
-            first.description,
-            "A fast engine for rockets & other things: one-click install for every platform.",
-        )
-        self.assertEqual(first.language, "C++")
-        self.assertEqual(first.language_color, "#f34b7d")
-        self.assertEqual(first.stars, 52_509)
-        self.assertEqual(first.gained_stars, 804)
-        self.assertEqual(first.trending_range, "daily")
-        self.assertIsNone(first.popular_repo)
-        self.assertIsNone(first.first_seen_at)
-
-        self.assertEqual(second.identifier, "beta-org/handbook")
-        self.assertIsNone(second.language)
-        self.assertIsNone(second.language_color)
-        self.assertEqual(second.stars, 1_204)
-
-        self.assertEqual(third.identifier, "gamma/notes.v2_draft")
-        self.assertEqual(third.description, "")
-        self.assertEqual(third.language, "Jupyter Notebook")
-        self.assertEqual(third.language_color, "#da5b0b")
-        self.assertEqual(third.gained_stars, 1)
-
-    def test_entries_carry_the_range_of_the_page(self):
-        entries = fetch.parse_repositories(
-            saved_page("repositories"), Page("repository", "monthly")
-        )
-
-        self.assertEqual({entry.trending_range for entry in entries}, {"monthly"})
-
-    def test_rows_without_a_repository_link_are_skipped(self):
-        page = document(
-            repository_row("/orgs/acme/people"),
-            repository_row("/acme/rocket"),
-            '<article class="Box-row"><h2>no link</h2></article>',
-        )
-
-        entries = fetch.parse_repositories(page, DAILY)
-
-        self.assertEqual([entry.identifier for entry in entries], ["acme/rocket"])
-
-    def test_language_colour_is_normalised_or_dropped(self):
-        cases = (
-            ("background-color: #ABC", "#aabbcc"),
-            ("background-color:#3572A5;", "#3572a5"),
-            ("background-color: red", None),
-            ("", None),
-        )
-        for style, expected in cases:
-            with self.subTest(style=style):
-                dot = f'<span class="repo-language-color" style="{style}"></span>'
-                [entry] = fetch.parse_repositories(document(repository_row("/a/b", dot)), DAILY)
-                self.assertEqual(entry.language_color, expected)
-
-    def test_text_is_put_on_one_line_without_control_characters(self):
-        description = "<p>Clears\x1b[2J the\tscreen\n  and rings\x07 the bell</p>"
-
-        [entry] = fetch.parse_repositories(document(repository_row("/a/b", description)), DAILY)
-
-        self.assertEqual(entry.description, "Clears[2J the screen and rings the bell")
-
-    def test_nothing_trending_for_a_known_language_is_an_empty_result(self):
-        page = document(filter_menu("select-menu-language", "COBOL"), BLANK_STATE)
-
-        self.assertEqual(fetch.parse_repositories(page, Page("repository", "daily", "cobol")), [])
-
-    def test_blank_state_without_filter_menus_is_an_empty_result(self):
-        self.assertEqual(
-            fetch.parse_repositories(document(BLANK_STATE), Page("repository", "daily", "cobol")),
-            [],
-        )
-
-    def test_unknown_language_is_reported_by_name(self):
-        page = document(filter_menu("select-menu-language", "Any"), BLANK_STATE)
-
-        with self.assertRaisesRegex(TrendingError, 'does not know the language "pythn"'):
-            fetch.parse_repositories(page, Page("repository", "daily", "pythn"))
-
-    def test_unknown_spoken_language_is_reported_even_when_rows_are_listed(self):
-        page = document(
-            filter_menu("select-menu-spoken-language", "Any"),
-            filter_menu("select-menu-language", "Python"),
-            repository_row("/acme/rocket"),
-        )
-
-        with self.assertRaisesRegex(TrendingError, 'spoken language code "zz"'):
-            fetch.parse_repositories(page, Page("repository", "daily", "python", "zz"))
-
-    def test_unfiltered_page_is_not_mistaken_for_an_unknown_filter(self):
-        entries = fetch.parse_repositories(saved_page("repositories"), DAILY)
-
-        self.assertEqual(len(entries), 3)
-
-    def test_page_without_rows_or_blank_state_is_a_structure_error(self):
-        with self.assertRaisesRegex(TrendingError, "page structure may have changed") as raised:
-            fetch.parse_repositories(document("<h2>Unexpected response</h2>"), DAILY)
-        self.assertIn(f"{PROJECT_URL}/issues", str(raised.exception))
-
-
-class ParseDevelopersTests(unittest.TestCase):
-    """Tests for reading developers from a Trending developers page."""
-
-    def test_reads_login_display_name_and_popular_repository(self):
-        alice, bob, carol = fetch.parse_developers(saved_page("developers"))
-
-        self.assertEqual(alice.kind, "developer")
-        self.assertEqual(alice.identifier, "alice")
-        self.assertEqual(alice.url, "https://github.com/alice")
-        self.assertEqual(alice.description, "Alice A.")
-        self.assertEqual(alice.popular_repo, "alice/widget")
-        self.assertIsNone(alice.trending_range)
-
-        self.assertEqual(bob.identifier, "bob-b")
-        self.assertEqual(bob.description, "Bob B.")
-        self.assertIsNone(bob.popular_repo)
-
-        self.assertEqual(carol.identifier, "carol")
-        self.assertEqual(carol.description, "", "a heading that repeats the login is no name")
-        self.assertEqual(carol.popular_repo, "carol/garden")
-
-    def test_rows_without_a_profile_link_are_skipped(self):
-        rows = (
-            '<article class="Box-row"><h1 class="h3"><a href="/alice">Alice A.</a></h1></article>'
-            '<article class="Box-row"><h1 class="h3">No link</h1></article>'
-            '<article class="Box-row"><h1 class="h3"><a href="/orgs/acme/people">Acme</a></h1>'
-            "</article>"
-        )
-
-        developers = fetch.parse_developers(document(rows))
-
-        self.assertEqual([entry.identifier for entry in developers], ["alice"])
-
-    def test_page_without_developers_is_a_structure_error(self):
-        with self.assertRaisesRegex(TrendingError, "page structure may have changed") as raised:
-            fetch.parse_developers(document("<h2>Unexpected response</h2>"))
-        self.assertIn(f"{PROJECT_URL}/issues", str(raised.exception))
 
 
 def response(
@@ -210,8 +39,8 @@ class RequestTests(unittest.TestCase):
     the requested delays instead of waiting.
     """
 
-    def fetch(self, outcomes, page=DAILY) -> BeautifulSoup:
-        """Call `fetch_document` with `requests.get` scripted to produce `outcomes` in order.
+    def fetch(self, outcomes, page=DAILY) -> str:
+        """Call `_fetch_html` with `requests.get` scripted to produce `outcomes` in order.
 
         Afterwards `self.sleeps` holds the delays passed to `sleep`, `self.retries` the retries
         reported through `on_retry`, and `self.get` the mock that replaced `requests.get`,
@@ -222,17 +51,15 @@ class RequestTests(unittest.TestCase):
             page: The page to request.
 
         Returns:
-            The parsed page.
+            The response body.
 
         Raises:
             TrendingError: If fetching fails.
         """
         self.sleeps: list[float] = []
-        self.retries: list[fetch.Retry] = []
+        self.retries: list[Retry] = []
         with patch.object(fetch.requests, "get", side_effect=outcomes) as self.get:
-            return fetch.fetch_document(
-                page, on_retry=self.retries.append, sleep=self.sleeps.append
-            )
+            return fetch._fetch_html(page, on_retry=self.retries.append, sleep=self.sleeps.append)
 
     def test_urls_and_query_parameters(self):
         cases = (
@@ -260,7 +87,7 @@ class RequestTests(unittest.TestCase):
     def test_request_has_separate_connect_and_read_timeouts_and_names_the_version(self):
         page = self.fetch([response(200, body="<p>ok</p>")])
 
-        self.assertEqual(page.get_text(), "ok")
+        self.assertEqual(page, "<p>ok</p>")
         self.assertEqual(self.get.call_args.kwargs["timeout"], (5, 20))
         self.assertEqual(
             self.get.call_args.kwargs["headers"]["User-Agent"], f"trending-new/{__version__}"
@@ -275,7 +102,7 @@ class RequestTests(unittest.TestCase):
             ]
         )
 
-        self.assertEqual(page.get_text(), "ok")
+        self.assertEqual(page, "<p>ok</p>")
         self.assertEqual(self.sleeps, [1, 2])
         self.assertEqual(self.get.call_count, 3)
         self.assertEqual(
@@ -297,10 +124,26 @@ class RequestTests(unittest.TestCase):
 
         self.assertEqual(self.sleeps, [7, fetch.MAX_RETRY_DELAY_SECONDS])
 
+    def test_retry_without_a_callback_still_waits_and_returns_the_page(self):
+        waits = []
+        with patch.object(
+            fetch.requests, "get", side_effect=[response(503), response(200, body="ok")]
+        ):
+            html = fetch._fetch_html(DAILY, sleep=waits.append)
+
+        self.assertEqual((waits, html), ([1], "ok"))
+
     def test_retry_after_that_is_not_a_plain_number_is_ignored(self):
         for value in ("²", "soon", "Wed, 21 Oct 2026 07:28:00 GMT", "-5", "1.5"):
             with self.subTest(value=value):
                 self.assertEqual(fetch.retry_delay(2, response(429, {"Retry-After": value})), 2)
+
+    def test_very_long_retry_after_values_are_bounded_before_conversion(self):
+        for value, expected in (("9" * 5000, fetch.MAX_RETRY_DELAY_SECONDS), ("0" * 5000 + "7", 7)):
+            with self.subTest(expected=expected):
+                self.assertEqual(
+                    fetch.retry_delay(1, response(429, {"Retry-After": value})), expected
+                )
 
     def test_last_failed_attempt_ends_with_a_short_message(self):
         dump = "HTTPSConnectionPool(host='github.com', port=443): Max retries exceeded " * 4
@@ -344,6 +187,12 @@ class RequestTests(unittest.TestCase):
             "Could not fetch GitHub Trending (weekly rust): GitHub answered HTTP 404.",
         )
         self.assertEqual((self.sleeps, self.retries), ([], []))
+
+    def test_unavailable_certificate_bundle_is_reported_without_raw_os_details(self):
+        with self.assertRaisesRegex(TrendingError, "REQUESTS_CA_BUNDLE") as raised:
+            self.fetch([OSError("private settings")])
+        self.assertNotIn("private settings", str(raised.exception))
+        self.assertEqual(self.sleeps, [])
         self.assertEqual(self.get.call_count, 1)
 
 
@@ -353,10 +202,10 @@ class FetchEntriesTests(unittest.TestCase):
     def test_page_kind_selects_the_parser(self):
         saved = {"repository": saved_page("repositories"), "developer": saved_page("developers")}
 
-        def fetch_document(page, **options):
-            return saved[page.kind]
+        def _fetch_html(page, **options):
+            return str(saved[page.kind])
 
-        with patch.object(fetch, "fetch_document", side_effect=fetch_document):
+        with patch.object(fetch, "_fetch_html", side_effect=_fetch_html):
             repositories = fetch.fetch_entries(Page("repository", "weekly"))
             developers = fetch.fetch_entries(Page("developer", "daily"))
 
@@ -375,7 +224,7 @@ class FetchPagesTests(unittest.TestCase):
         weekly_arrived = threading.Event()
         arrived: list[Page] = []
 
-        def entries(page, on_retry=None):
+        def entries(page, on_retry=None, **options):
             """Hold the daily page back until the weekly one has been handed over."""
             if page == daily:
                 weekly_arrived.wait(timeout=5)
@@ -402,29 +251,79 @@ class FetchPagesTests(unittest.TestCase):
         self.assertEqual(fetched, {DAILY: []})
         self.assertEqual(fetch_entries.call_count, 1)
 
-    def test_a_failure_is_raised_without_waiting_for_slower_pages(self):
-        daily, weekly, monthly = self.PAGES
+    def test_failure_does_not_wait_or_start_pending_pages_or_deliver_late_retries(self):
+        pages = [Page("repository", "daily", str(i)) for i in range(10)]
         release = threading.Event()
-        self.addCleanup(release.set)
+        started = threading.Barrier(fetch.MAX_PARALLEL_FETCHES)
+        workers: set[threading.Thread] = set()
+        retries: list[Retry] = []
+        slow_page_timed_out = threading.Event()
 
-        def entries(page, on_retry=None):
-            """Fail for the weekly page and block the others until the test is over."""
-            if page == weekly:
-                raise TrendingError("weekly failed")
-            release.wait(timeout=5)
+        def entries(page, on_retry, **options):
+            workers.add(threading.current_thread())
+            if page in pages[: fetch.MAX_PARALLEL_FETCHES]:
+                started.wait(timeout=5)
+            if page == pages[0]:
+                raise TrendingError("first request failed")
+            if not release.wait(timeout=5):
+                slow_page_timed_out.set()
+            on_retry(Retry(page, "late", 1, 2, 3))
             return []
 
-        with (
-            patch.object(fetch, "fetch_entries", side_effect=entries),
-            self.assertRaisesRegex(TrendingError, "weekly failed"),
-        ):
-            fetch.fetch_pages([daily, weekly, monthly])
+        with patch.object(fetch, "fetch_entries", side_effect=entries) as get:
+            try:
+                with self.assertRaisesRegex(TrendingError, "first request failed"):
+                    fetch.fetch_pages(pages, on_retry=retries.append)
+            finally:
+                release.set()
+                for worker in list(workers):
+                    worker.join(timeout=5)
+            self.assertFalse(slow_page_timed_out.is_set())
+            self.assertEqual(get.call_count, fetch.MAX_PARALLEL_FETCHES)
+            self.assertEqual(retries, [])
+
+    def test_interrupted_callback_cancels_the_wait_before_retrying(self):
+        worker_finished = threading.Event()
+        continued = threading.Event()
+        caller = threading.current_thread()
+
+        def entries(page, on_retry, sleep):
+            try:
+                on_retry(Retry(page, "timeout", 30, 2, 3))
+                sleep(30)
+                continued.set()
+            finally:
+                worker_finished.set()
+
+        def interrupt(retry):
+            self.assertIs(threading.current_thread(), caller)
+            raise KeyboardInterrupt
+
+        with patch.object(fetch, "fetch_entries", side_effect=entries):
+            with self.assertRaises(KeyboardInterrupt):
+                fetch.fetch_pages([DAILY], on_retry=interrupt)
+            self.assertTrue(worker_finished.wait(timeout=2))
+            # A stopped worker discards exceptions, including assertions in the stub.
+            self.assertFalse(continued.is_set(), "worker continued after cancellation")
+
+    def test_rate_limit_with_zero_wait_recovers_without_progress_callbacks(self):
+        outcomes = [
+            response(429, {"Retry-After": "0"}),
+            response(
+                200, body='<article class="Box-row"><h2><a href="/org/repo">repo</a></h2></article>'
+            ),
+        ]
+        with patch.object(fetch.requests, "get", side_effect=outcomes) as get:
+            fetched = fetch.fetch_pages([DAILY])
+
+        self.assertEqual(get.call_count, 2)
+        self.assertEqual([entry.identifier for entry in fetched[DAILY]], ["org/repo"])
 
     def test_retries_are_reported_through_the_callback(self):
-        retry = fetch.Retry(DAILY, "GitHub answered HTTP 503", 1, 2)
-        reported: list[fetch.Retry] = []
+        retry = Retry(DAILY, "GitHub answered HTTP 503", 1, 2, 3)
+        reported: list[Retry] = []
 
-        def entries(page, on_retry):
+        def entries(page, on_retry, **options):
             """Report one retry, as a failed first attempt would."""
             on_retry(retry)
             return []
@@ -441,28 +340,29 @@ class FetchPagesTests(unittest.TestCase):
         running = 0
         most_running = 0
         all_slots_busy = threading.Event()
-        too_many = threading.Event()
 
-        def entries(page, on_retry=None):
-            """Count the calls in progress, lingering so that one call too many would overlap."""
+        def entries(page, on_retry=None, **options):
+            """Keep the first requests in flight until every slot is occupied."""
             nonlocal running, most_running
             with lock:
                 running += 1
                 most_running = max(most_running, running)
                 if running >= limit:
                     all_slots_busy.set()
-                if running > limit:
-                    too_many.set()
-            all_slots_busy.wait(timeout=5)
-            too_many.wait(timeout=0.05)
+            self.assertTrue(all_slots_busy.wait(timeout=5), "workers did not fill every slot")
             with lock:
                 running -= 1
             return []
 
-        with patch.object(fetch, "fetch_entries", side_effect=entries):
-            fetch.fetch_pages(pages)
+        with (
+            patch.object(fetch, "fetch_entries", side_effect=entries),
+            patch.object(threading, "Thread", wraps=threading.Thread) as worker,
+        ):
+            fetched = fetch.fetch_pages(pages)
 
+        self.assertEqual(list(fetched), pages)
         self.assertEqual(most_running, limit)
+        self.assertEqual(worker.call_count, limit)
 
     def test_a_worker_that_ends_abnormally_ends_the_fetch_too(self):
         class Abort(BaseException):

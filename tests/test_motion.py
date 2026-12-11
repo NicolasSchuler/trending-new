@@ -10,8 +10,7 @@ from rich.console import Console
 
 from tests.support import TerminalStream, repository
 from trending_new import motion
-from trending_new.fetch import Retry
-from trending_new.models import Page
+from trending_new.models import Page, Retry
 from trending_new.render import EntryList
 
 DAILY, WEEKLY, MONTHLY = PAGES = tuple(
@@ -118,16 +117,20 @@ class ProgressTextTests(unittest.TestCase):
         self.assertEqual(frames, set(motion.SPINNER_FRAMES))
 
     def test_retry_note_says_what_failed_and_what_happens_next(self):
-        retry = Retry(Page("repository", "weekly", "rust"), "GitHub answered HTTP 503", 2, 2)
+        retry = Retry(Page("repository", "weekly", "rust"), "GitHub answered HTTP 503", 2, 2, 5)
 
         self.assertEqual(
             motion.retry_note(retry),
-            "Retrying weekly rust in 2s (attempt 2 of 3): GitHub answered HTTP 503.",
+            "Retrying weekly rust in 2s (attempt 2 of 5): GitHub answered HTTP 503.",
         )
 
 
 class FetchProgressTests(unittest.TestCase):
     """Tests for the display that accompanies a fetch."""
+
+    def setUp(self) -> None:
+        """Give the simulated terminal cursor support even when the host lacks it."""
+        self.enterContext(patch.dict(os.environ, {"TERM": "xterm-256color"}))
 
     def test_without_animation_only_retries_are_announced_each_on_one_line(self):
         stream = StringIO()
@@ -135,7 +138,7 @@ class FetchProgressTests(unittest.TestCase):
 
         with motion.FetchProgress(console, PAGES, animate=False) as progress:
             progress.page_done(DAILY)
-            progress.retrying(Retry(WEEKLY, "the request timed out (ReadTimeout)", 1, 2))
+            progress.retrying(Retry(WEEKLY, "the request timed out (ReadTimeout)", 1, 2, 3))
 
         self.assertEqual(
             stream.getvalue(),
@@ -168,7 +171,7 @@ class FetchProgressTests(unittest.TestCase):
 
         with motion.FetchProgress(console, PAGES, animate=True) as progress:
             progress.page_done(DAILY)
-            progress.retrying(Retry(WEEKLY, "GitHub answered HTTP 503", 30, 2))
+            progress.retrying(Retry(WEEKLY, "GitHub answered HTTP 503", 30, 2, 3))
             line = progress.line().plain
 
         self.assertIn("✓ daily  weekly (retrying in 30s)  monthly", line)

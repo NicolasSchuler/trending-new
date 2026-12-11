@@ -96,14 +96,15 @@ class LauncherTests(unittest.TestCase):
         venv.EnvBuilder(symlinks=True, with_pip=False).create(self.checkout / ".venv")
 
     def launch(
-        self, interpreter: str, *, with_dependencies: bool
+        self, interpreter: str, *, with_dependencies: bool, argument: str = "--version"
     ) -> subprocess.CompletedProcess[str]:
-        """Run `trending-new --version` through a symlink to the launcher.
+        """Run a command through a symlink to the launcher.
 
         Args:
             interpreter: The Python that starts the launcher, as `python3` on `PATH` would.
             with_dependencies: Whether the packages of the interpreter running the tests are
                 made importable, standing in for an environment that `uv sync` has filled.
+            argument: The argument to pass to the launcher.
         """
         link = self.checkout.parent / "bin" / "trending-new"
         link.parent.mkdir(exist_ok=True)
@@ -115,10 +116,11 @@ class LauncherTests(unittest.TestCase):
             if name not in ("PYTHONPATH", "PYTHONHOME")
         }
         environment["PYTHONDONTWRITEBYTECODE"] = "1"
+        environment["XDG_DATA_HOME"] = str(self.checkout / "state")
         if with_dependencies:
             environment["PYTHONPATH"] = dependency_path()
         return subprocess.run(
-            [interpreter, str(link), "--version"],
+            [interpreter, str(link), argument],
             env=environment,
             text=True,
             capture_output=True,
@@ -142,11 +144,28 @@ class LauncherTests(unittest.TestCase):
         self.assertNotIn("JoinedStr", ast.dump(tree), "f-strings need Python 3.6")
 
     def test_runs_the_package_of_its_own_checkout_through_a_symlink(self):
+        # A local command should not import either network dependency.
+        for module in ("requests", "bs4"):
+            (self.checkout / "src" / f"{module}.py").write_text(
+                'raise AssertionError("unexpected import")', encoding="utf-8"
+            )
         result = self.launch(sys.executable, with_dependencies=True)
 
         self.assertEqual(
             (result.returncode, result.stdout, result.stderr),
             (0, f"trending-new {MARKER_VERSION}\n", ""),
+        )
+
+    def test_missing_fetch_dependency_still_gives_the_checkout_setup_hint(self):
+        (self.checkout / "src" / "requests.py").write_text(
+            'raise ModuleNotFoundError("missing requests")', encoding="utf-8"
+        )
+        result = self.launch(sys.executable, with_dependencies=True, argument="--peek")
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertEqual(
+            result.stderr,
+            "trending-new cannot start: missing requests. "
+            f"Run `uv sync` in {self.checkout} to set up its environment.\n",
         )
 
     def test_hands_over_to_the_environment_of_the_checkout(self):

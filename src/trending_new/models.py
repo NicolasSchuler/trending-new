@@ -1,5 +1,7 @@
 """Value types and text rules shared by fetching, storage, rendering, and the command line."""
 
+import re
+import string
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
@@ -7,8 +9,40 @@ from typing import Literal
 
 Kind = Literal["repository", "developer"]
 TimeRange = Literal["daily", "weekly", "monthly"]
+EntryKey = tuple[Kind, str]
 
 RANGES: tuple[TimeRange, ...] = ("daily", "weekly", "monthly")
+MAX_SQLITE_INTEGER = (1 << 63) - 1
+"""Largest count the history can store or accept as a query limit."""
+
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+_IDENTIFIERS = {
+    "repository": re.compile(r"[\w.-]+/[\w.-]+", re.ASCII),
+    "developer": re.compile(r"[\w-]+", re.ASCII),
+}
+
+
+def valid_identifier(kind: Kind, identifier: str) -> bool:
+    """Accept only a login or a plain owner/repository path from GitHub."""
+    pattern = _IDENTIFIERS.get(kind)
+    if pattern is None or not pattern.fullmatch(identifier):
+        return False
+    return all(part not in {".", ".."} for part in identifier.split("/"))
+
+
+def github_url(identifier: str) -> str:
+    """Return the GitHub page for a validated identifier."""
+    return f"https://github.com/{identifier}"
+
+
+def entry_key(kind: Kind, identifier: str) -> EntryKey:
+    """Identify a GitHub name ignoring ASCII case, as SQLite NOCASE does."""
+    return kind, identifier.translate(_ASCII_LOWER)
+
+
+def normalize_language(value: str | None) -> str | None:
+    """Match language names and URL spellings such as Jupyter Notebook and jupyter-notebook."""
+    return value.casefold().replace(" ", "-") if value else None
 
 
 def without_control_characters(text: str) -> str:
@@ -56,6 +90,35 @@ class Entry:
     language_color: str | None = None
     first_seen_at: datetime | None = None
 
+    def __post_init__(self) -> None:
+        """Ensure that names, links, and kind-specific data agree."""
+        if not valid_identifier(self.kind, self.identifier) or self.url != github_url(
+            self.identifier
+        ):
+            raise ValueError("Invalid GitHub identifier or URL.")
+        if self.kind == "repository" and self.popular_repo is not None:
+            raise ValueError("A repository cannot have a popular repository.")
+        if self.trending_range is not None and self.trending_range not in RANGES:
+            raise ValueError("Unknown Trending range.")
+        if self.kind == "developer" and any(
+            value is not None
+            for value in (
+                self.language,
+                self.stars,
+                self.gained_stars,
+                self.trending_range,
+                self.language_color,
+            )
+        ):
+            raise ValueError("A developer cannot have repository metrics.")
+        if self.popular_repo is not None and not valid_identifier("repository", self.popular_repo):
+            raise ValueError("Invalid popular repository.")
+
+    @property
+    def key(self) -> EntryKey:
+        """Return this entry's identity across pages and runs."""
+        return entry_key(self.kind, self.identifier)
+
 
 @dataclass(frozen=True)
 class Page:
@@ -75,7 +138,26 @@ class Page:
     language: str | None = None
     spoken_language: str | None = None
 
+    def __post_init__(self) -> None:
+        """Reject invalid pages before constructing a request."""
+        if self.time_range not in RANGES or self.kind not in _IDENTIFIERS:
+            raise ValueError("Unknown Trending page or list.")
+        for value in (self.language, self.spoken_language):
+            if value is not None and (self.kind == "developer" or not value.strip()):
+                raise ValueError("Only repository pages accept nonempty language filters.")
+
     @property
     def label(self) -> str:
         """A short name for progress output and messages, e.g. "daily" or "daily python"."""
         return f"{self.time_range} {self.language}" if self.language else self.time_range
+
+
+@dataclass(frozen=True)
+class Retry:
+    """An upcoming attempt for a failed page, with the delay in seconds."""
+
+    page: Page
+    reason: str
+    delay: float
+    next_attempt: int
+    max_attempts: int

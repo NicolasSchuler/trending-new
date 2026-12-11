@@ -11,14 +11,14 @@ from contextlib import contextmanager
 from rich.cells import cell_len
 
 from trending_new.errors import TrendingError
-from trending_new.models import Entry
-from trending_new.render import (
+from trending_new.formatting import (
     GAIN_GLYPH,
     RANGE_SUFFIXES,
     STARS_GLYPH,
     display_name,
     format_count,
 )
+from trending_new.models import Entry
 
 FZF_OPTIONS = (
     "--multi",
@@ -94,6 +94,7 @@ def picker_labels(entries: Sequence[Entry], *, with_range: bool) -> list[str]:
     Returns:
         The labels, in the order of `entries`.
     """
+    _check_kind(entries)
     rows = [_columns(entry, with_range=with_range) for entry in entries]
     if not rows:
         return []
@@ -108,6 +109,12 @@ def picker_labels(entries: Sequence[Entry], *, with_range: bool) -> list[str]:
     ]
 
 
+def _check_kind(entries: Sequence[Entry]) -> None:
+    """Reject mixed listings before presenting any choices."""
+    if any(entry.kind != entries[0].kind for entry in entries):
+        raise ValueError("The picker requires entries of one kind.")
+
+
 def _pick_with_fzf(fzf: str, labels: Sequence[str]) -> list[int]:
     """Run a multi-select `fzf` over the labels and return the chosen positions.
 
@@ -118,21 +125,28 @@ def _pick_with_fzf(fzf: str, labels: Sequence[str]) -> list[int]:
         TrendingError: If `fzf` exits with a status other than success, "no match", or
             "cancelled".
     """
-    choices = "\n".join(f"{position}\t{label}" for position, label in enumerate(labels))
+    choices = {f"{position}\t{label}": position for position, label in enumerate(labels)}
     with system_library_path():
-        result = subprocess.run(  # noqa: S603 - fixed options; the labels travel on stdin
-            [fzf, *FZF_OPTIONS],
-            input=choices,
-            text=True,
-            stdout=subprocess.PIPE,
-            check=False,
-        )
+        # User defaults can change the record separator or print a numeric query as a choice.
+        environment = os.environ.copy()
+        environment.pop("FZF_DEFAULT_OPTS", None)
+        environment.pop("FZF_DEFAULT_OPTS_FILE", None)
+        try:
+            result = subprocess.run(  # noqa: S603 - fixed options; labels travel on stdin
+                [fzf, *FZF_OPTIONS],
+                input="\n".join(choices),
+                text=True,
+                stdout=subprocess.PIPE,
+                env=environment,
+                check=False,
+            )
+        except OSError as error:
+            raise TrendingError("Could not run fzf. Check its installation or PATH.") from error
     if result.returncode in (_FZF_NO_MATCH, _FZF_CANCELLED):
         return []
     if result.returncode:
         raise TrendingError(f"fzf failed with status {result.returncode}.")
-    positions = (line.split("\t", 1)[0] for line in result.stdout.splitlines())
-    return [int(position) for position in positions if position.isascii() and position.isdigit()]
+    return [choices[line] for line in result.stdout.split("\n") if line in choices]
 
 
 def _pick_by_number(names: Sequence[str]) -> list[int]:
@@ -143,7 +157,7 @@ def _pick_by_number(names: Sequence[str]) -> list[int]:
     of input chooses nothing. Numbers outside the list are ignored.
 
     Raises:
-        TrendingError: If the answer is neither "a" nor a list of whole numbers.
+        TrendingError: If the answer cannot be read or understood.
     """
     width = len(str(len(names)))
     for number, name in enumerate(names, start=1):
@@ -153,7 +167,10 @@ def _pick_by_number(names: Sequence[str]) -> list[int]:
         file=sys.stderr,
     )
     print("Open> ", end="", file=sys.stderr, flush=True)
-    line = sys.stdin.readline()
+    try:
+        line = sys.stdin.readline()
+    except OSError as error:
+        raise TrendingError("Could not read the selection from the terminal.") from error
     if not line:  # end of input
         print(file=sys.stderr)
         return []
@@ -188,6 +205,7 @@ def select_entries(entries: Sequence[Entry], *, with_range: bool) -> list[Entry]
     if fzf:
         chosen = _pick_with_fzf(fzf, picker_labels(entries, with_range=with_range))
     else:
+        _check_kind(entries)
         chosen = _pick_by_number([entry.identifier for entry in entries])
     return [entries[position] for position in sorted(set(chosen)) if 0 <= position < len(entries)]
 
@@ -199,7 +217,10 @@ def open_entries(entries: Iterable[Entry]) -> None:
     """
     for entry in entries:
         print(f"Opening {entry.url}")
-        with system_library_path():
-            opened = webbrowser.open_new_tab(entry.url)
+        try:
+            with system_library_path():
+                opened = webbrowser.open_new_tab(entry.url)
+        except (OSError, webbrowser.Error):
+            opened = False
         if not opened:
             print(f"trending-new: no browser could be opened for {entry.url}", file=sys.stderr)

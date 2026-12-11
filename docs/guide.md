@@ -145,7 +145,7 @@ trending-new daily --spoken-language en        # only descriptions in English
 trending-new --peek
 ```
 
-`--peek` shows what is new without recording it, so those entries stay new for your next run, as long as they still trend.
+`--peek` shows what is new without recording it, so those entries stay new for your next run, as long as they still trend. It leaves an older database unchanged and creates no files on a first run.
 
 Use it when you pipe the output into `head` or a pager. A normal run records entries once they have been written, whether or not you get to read them.
 
@@ -158,7 +158,7 @@ trending-new history --open     # pick from what history lists
 
 After the listing, `--open` lets you pick entries to open in your browser. With [fzf](https://github.com/junegunn/fzf) installed, type to filter, press Tab to mark several, Enter to open, and Esc to cancel. Without fzf, the entries are numbered: type numbers separated by commas or spaces, `a` for all, or just press Enter to cancel.
 
-After a check, the picker appears only when something new was listed. It works with `--peek`, needs an interactive terminal, and cannot be combined with `--json`.
+After a check, the picker appears only when something new was listed. It works with `--peek`, needs an interactive terminal, and cannot be combined with `--json`. The picker uses its own fzf settings. If it fails to start after a recording run, try `trending-new history --open` once you have fixed fzf.
 
 ### Find something you saw before
 
@@ -238,7 +238,7 @@ trending-new history --developers --json --limit 1000000 > developers.json
 
 ### When runs overlap
 
-Runs that record take turns. While one run is recording, another waits up to 5 seconds, then stops with "in use by another trending-new run" and shows and records nothing; run it again. `--peek` takes no lock. Two recording runs never show the same entry. [How a run works](reference.md#how-a-run-works) has the details.
+Runs that record take turns. If one cannot get the write lock within 5 seconds, it stops before printing. Try again once the other run finishes. If you see "Results were printed but could not be recorded", the final save failed. The next run may show the same entries again. `--peek` needs only read access. [How a run works](reference.md#how-a-run-works) has the details.
 
 ## Troubleshooting
 
@@ -268,7 +268,7 @@ Most messages say what went wrong and what to do. This section covers the rest, 
 
 - Temporary network failures are retried before you see a message.
 - A command line it does not understand prints the usage and names the problem, for example which command an option belongs to.
-- A run that fails while checking Trending shows and records nothing, so you can run it again once the cause is fixed.
+- A failed request or an unverified filter leaves the history unchanged. If you received output followed by a save error, check [When runs overlap](#when-runs-overlap).
 
 ### Results
 

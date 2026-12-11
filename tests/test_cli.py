@@ -18,7 +18,7 @@ from unittest.mock import MagicMock, Mock, patch
 from tests.support import StateTestCase, developer, repository
 from trending_new import PROJECT_URL, __version__, cli, fetch, motion, picker, store
 from trending_new.errors import TrendingError
-from trending_new.models import Entry, Page
+from trending_new.models import Entry, Page, Retry
 
 UNSET_VARIABLES = ("NO_COLOR", "FORCE_COLOR", "TTY_COMPATIBLE", motion.MOTION_VARIABLE)
 
@@ -36,39 +36,6 @@ class Result:
     status: int | str | None
     stdout: str
     stderr: str
-
-
-class SplitCommandTests(unittest.TestCase):
-    """Tests for finding the command word among the arguments."""
-
-    def test_command_may_stand_anywhere_and_defaults_to_all(self):
-        cases = (
-            ([], ("all", [])),
-            (["--peek"], ("all", ["--peek"])),
-            (["weekly", "--json"], ("weekly", ["--json"])),
-            (
-                ["--developers", "history", "--limit", "5"],
-                ("history", ["--developers", "--limit", "5"]),
-            ),
-            (["forget", "owner/repo"], ("forget", ["owner/repo"])),
-            (["owner/repo", "forget"], ("forget", ["owner/repo"])),
-        )
-        for arguments, expected in cases:
-            with self.subTest(arguments=arguments):
-                self.assertEqual(cli.split_command(arguments), expected)
-
-    def test_option_values_and_later_words_are_not_commands(self):
-        cases = (
-            (["--language", "history"], ("all", ["--language", "history"])),
-            (["--lang", "daily", "weekly"], ("weekly", ["--lang", "daily"])),
-            (["--language=daily", "monthly"], ("monthly", ["--language=daily"])),
-            (["history", "--search", "forget"], ("history", ["--search", "forget"])),
-            (["forget", "--developers", "daily"], ("forget", ["--developers", "daily"])),
-            (["--", "daily"], ("all", ["--", "daily"])),
-        )
-        for arguments, expected in cases:
-            with self.subTest(arguments=arguments):
-                self.assertEqual(cli.split_command(arguments), expected)
 
 
 class CliTestCase(StateTestCase):
@@ -101,7 +68,7 @@ class CliTestCase(StateTestCase):
         }
         variables.update({"COLUMNS": "100"}, **(environment or {}))
 
-        def fetch_entries(page: Page, on_retry: object = None) -> list[Entry]:
+        def fetch_entries(page: Page, **options: object) -> list[Entry]:
             if pages is None:
                 self.fail(f"unexpected fetch of {page}")
             return pages(page)
@@ -125,6 +92,25 @@ def one_per_range(page: Page) -> list[Entry]:
 
 class FetchCommandTests(CliTestCase):
     """Tests for the commands that fetch Trending pages."""
+
+    def test_unverified_page_does_not_consume_other_results(self):
+        def response(page, **options):
+            menu = (
+                ""
+                if page.time_range == "weekly"
+                else (
+                    '<details id="select-menu-language"><summary>'
+                    '<span data-menu-button="">Rust</span></summary></details>'
+                )
+            )
+            return menu + '<article class="Box-row"><h2><a href="/org/repo">repo</a></h2></article>'
+
+        with patch.object(fetch, "_fetch_html", side_effect=response):
+            result = self.run_cli("--language", "rust", pages=fetch.fetch_entries)
+        self.assertEqual(result.status, 1)
+        self.assertIn("verify", result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(self.seen_identifiers(), set())
 
     def test_default_command_checks_all_ranges_and_shows_each_entry_once(self):
         def repositories(*names: str, time_range: str) -> list[Entry]:
@@ -182,7 +168,7 @@ class FetchCommandTests(CliTestCase):
         self.assertIn("GitHub Trending · Daily · rust · spoken language en", result.stdout)
 
     def test_developers_are_tracked_separately_from_repositories(self):
-        self.record(repository("alice"))
+        self.record(repository("alice/project"))
 
         result = self.run_cli(
             "weekly", "--developers", pages=lambda page: [developer("alice", "Alice A.")]
@@ -217,7 +203,7 @@ class FetchCommandTests(CliTestCase):
             ["owner/shared", "owner/weekly"],
         )
         self.assertEqual(first.stdout, second.stdout)
-        self.assertEqual(self.seen_identifiers(), set())
+        self.assertFalse(self.state_file.exists())
 
     def test_peek_works_while_another_run_holds_the_write_lock(self):
         writer = self.connect()
@@ -247,7 +233,85 @@ class FetchCommandTests(CliTestCase):
 
 
 class AllOrNothingTests(CliTestCase):
-    """Tests that entries are recorded exactly when they were shown."""
+    """Tests for successful delivery and failures before and after output."""
+
+    def test_zero_column_output_shows_entries_before_recording_them(self):
+        first = self.run_cli("daily", pages=one_per_range, environment={"COLUMNS": "0"})
+        self.assertEqual(first.status, 0)
+        self.assertIn("owner/daily", first.stdout)
+        self.assertEqual(self.seen_identifiers(), {"owner/daily"})
+        self.assertIn("Nothing new", self.run_cli("daily", pages=one_per_range).stdout)
+
+    def test_long_login_and_details_are_visible_in_a_narrow_terminal(self):
+        login = "a-very-long-example-login"
+        result = self.run_cli(
+            "daily",
+            "--developers",
+            environment={"COLUMNS": "20"},
+            pages=lambda page: [developer(login, "A Name", "owner/example")],
+        )
+        self.assertIn(login, result.stdout.replace("\n", ""))
+        self.assertIn("A Name", result.stdout)
+        self.assertIn("owner/example", result.stdout)
+        self.assertEqual(self.seen_identifiers(), {login})
+
+    def test_commit_failure_warns_about_printed_entries_and_allows_retry(self):
+        reader = self.connect()
+        connect = sqlite3.connect
+        for options in (["--json"], []):
+            with self.subTest(options=options):
+                reader.execute("BEGIN")
+                reader.execute("SELECT * FROM seen").fetchall()
+                try:
+                    with patch.object(sqlite3, "connect", lambda path: connect(path, timeout=0)):
+                        failed = self.run_cli("daily", *options, pages=one_per_range)
+                finally:
+                    reader.rollback()
+
+                self.assertEqual(failed.status, 1)
+                self.assertIn("owner/daily", failed.stdout)
+                self.assertIn("may appear again", failed.stderr)
+                self.assertEqual(self.seen_identifiers(), set())
+                retry = self.run_cli("daily", *options, pages=one_per_range)
+                self.assertEqual(retry.status, 0)
+                self.assertEqual(retry.stdout, failed.stdout)
+                self.run_cli("forget", "owner/daily")
+
+    def test_full_output_device_reports_failure_and_rolls_back(self):
+        class FullFile(StringIO):
+            def write(self, text: str) -> int:
+                raise OSError(28, "No space left on device")
+
+        for options in (["--json"], []):
+            result = self.run_cli("daily", *options, pages=one_per_range, stdout=FullFile())
+            self.assertEqual(result.status, 1)
+            self.assertIn("output", result.stderr)
+            self.assertEqual(self.seen_identifiers(), set())
+
+    def check_failed_flush(self, *options: str) -> None:
+        """Check that buffered output reaches the destination before recording commits."""
+
+        class BufferedOutput(StringIO):
+            """Accept writes but fail when the buffer is sent to the destination."""
+
+            def flush(self) -> None:
+                if self.getvalue():
+                    raise OSError(28, "No space left on device")
+
+        failed = self.run_cli("daily", *options, pages=one_per_range, stdout=BufferedOutput())
+        self.assertIn("owner/daily", failed.stdout)
+        self.assertEqual(failed.status, 1)
+        self.assertIn("No space left on device", failed.stderr)
+        self.assertEqual(self.seen_identifiers(), set())
+        retry = self.run_cli("daily", *options, pages=one_per_range)
+        self.assertEqual((retry.status, retry.stdout), (0, failed.stdout))
+        self.assertEqual(self.seen_identifiers(), {"owner/daily"})
+
+    def test_failed_json_flush_leaves_entries_new(self):
+        self.check_failed_flush("--json")
+
+    def test_failed_listing_flush_leaves_entries_new(self):
+        self.check_failed_flush()
 
     def test_failed_page_shows_and_records_nothing(self):
         def pages(page: Page) -> list[Entry]:
@@ -298,7 +362,7 @@ class AllOrNothingTests(CliTestCase):
     def test_closed_standard_output_is_reported_and_records_nothing(self):
         errors = StringIO()
         with (
-            patch.object(fetch, "fetch_entries", side_effect=lambda page, on_retry: []),
+            patch.object(fetch, "fetch_entries", side_effect=lambda page, **options: []),
             patch.object(sys, "stdout", None),
             redirect_stderr(errors),
             self.assertRaises(SystemExit) as raised,
@@ -334,8 +398,8 @@ class AllOrNothingTests(CliTestCase):
 
         output = StringIO()
         with (
-            patch.dict(os.environ, {"COLUMNS": "100"}),
-            patch.object(fetch, "fetch_entries", side_effect=lambda page, on_retry: pages(page)),
+            patch.dict(os.environ, {"COLUMNS": "100", "TTY_COMPATIBLE": "0"}),
+            patch.object(fetch, "fetch_entries", side_effect=lambda page, **options: pages(page)),
             redirect_stdout(output),
             ThreadPoolExecutor(max_workers=2) as executor,
         ):
@@ -450,7 +514,7 @@ class MotionTests(CliTestCase):
                 self.assertEqual(print_result.call_args.kwargs["reveal"], expected)
 
     def test_retries_are_announced_on_stderr_when_nothing_is_animated(self):
-        retry = fetch.Retry(Page("repository", "daily"), "GitHub answered HTTP 503", 1, 2)
+        retry = Retry(Page("repository", "daily"), "GitHub answered HTTP 503", 1, 2, 3)
 
         def fetch_pages(pages, *, on_done, on_retry):
             on_retry(retry)
@@ -467,6 +531,24 @@ class MotionTests(CliTestCase):
 
 class HistoryCommandTests(CliTestCase):
     """Tests for the `history` command."""
+
+    def test_json_applies_both_filters_and_limit_without_a_count_query(self):
+        self.record(
+            repository("o/unrelated", language="Rust", description="Library"),
+            repository("o/example", language="Python", description="Example"),
+            repository("o/first", language="Python", description="Library"),
+            repository("o/second", language="Python", description="Library"),
+        )
+        statements = []
+        database = store.connect_database()
+        database.set_trace_callback(statements.append)
+        with patch.object(store, "connect_database", return_value=database):
+            result = self.run_cli(
+                "history", "--json", "--language", "python", "--search", "LIBRARY", "--limit", "1"
+            )
+        self.assertEqual(result.status, 0, result.stderr)
+        self.assertEqual([item["identifier"] for item in json.loads(result.stdout)], ["o/first"])
+        self.assertEqual(sum("FROM seen" in sql for sql in statements), 1)
 
     def test_lists_recorded_entries_and_says_how_many_are_left_out(self):
         now = datetime.now(UTC)
@@ -546,6 +628,13 @@ class HistoryCommandTests(CliTestCase):
 class ForgetCommandTests(CliTestCase):
     """Tests for the `forget` command."""
 
+    def test_only_missing_names_give_one_error_and_no_success_message(self):
+        result = self.run_cli("forget", "A/project", "a/Project", "other/tool")
+        self.assertEqual((result.status, result.stdout), (1, ""))
+        self.assertEqual(
+            result.stderr, "trending-new: not found in repository history: A/project, other/tool\n"
+        )
+
     def test_forgotten_entry_is_shown_again(self):
         entry = repository("owner/project")
         self.record(entry, repository("owner/other"))
@@ -597,6 +686,7 @@ class UsageTests(CliTestCase):
             ("--language=", "argument --language: must not be empty"),
             ("history --language=", "argument --language: must not be empty"),
             ("daily --spoken-language=", "argument --spoken-language: must not be empty"),
+            ("history --limit 9223372036854775808", "argument --limit: must be at most"),
             ("history --limit 0", "argument --limit: must be at least 1"),
             ("history --limit many", "argument --limit: 'many' is not a whole number"),
             (
@@ -651,6 +741,26 @@ class UsageTests(CliTestCase):
 
 class FailureTests(CliTestCase):
     """Tests that expected failures end with one line instead of a traceback."""
+
+    def test_unreadable_peek_fails_before_fetching(self):
+        with (
+            patch.object(store.Path, "stat", side_effect=PermissionError("unreadable")),
+            patch.object(fetch, "fetch_pages") as fetch_pages,
+        ):
+            result = self.run_cli("daily", "--peek")
+        self.assertEqual((result.status, result.stdout), (1, ""))
+        self.assertIn(f"Could not inspect the state database {self.state_file}", result.stderr)
+        fetch_pages.assert_not_called()
+
+    def test_invalid_stored_link_is_reported_without_printing_partial_history(self):
+        self.record(repository("owner/good"), repository("owner/bad"))
+        database = self.connect()
+        with database:
+            database.execute("UPDATE seen SET url = 'invalid' WHERE identifier = 'owner/bad'")
+        result = self.run_cli("history", "--json")
+        self.assertEqual((result.status, result.stdout), (1, ""))
+        self.assertIn(f"Invalid entry in the state database {self.state_file}", result.stderr)
+        self.assertEqual(len(result.stderr.splitlines()), 1)
 
     def test_state_file_that_is_not_a_database_is_named(self):
         self.state_file.parent.mkdir(parents=True)

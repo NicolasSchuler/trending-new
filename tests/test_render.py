@@ -10,13 +10,15 @@ from io import StringIO
 from unittest.mock import patch
 
 from tests.support import TerminalStream, developer, render, repository
-from trending_new.models import Page
+from trending_new.formatting import format_count
+from trending_new.models import Entry, Page
 from trending_new.render import (
+    DeveloperColumns,
     DeveloperList,
     EntryList,
+    RepositoryColumns,
     day_label,
     fetched_view,
-    format_count,
     history_view,
     json_text,
     make_console,
@@ -158,11 +160,11 @@ class EntryListTests(unittest.TestCase):
 
     def test_lists_sized_together_line_up_and_share_the_layout(self):
         long_name = repository("organisation/" + "x" * 40, language="TypeScript", stars=123_800)
-        both = [self.entry, long_name]
+        columns = RepositoryColumns.measure([self.entry, long_name])
 
-        first = render(EntryList([self.entry], sized_for=both), width=90).splitlines()
-        second = render(EntryList([long_name], sized_for=both), width=90).splitlines()
-        stacked = render(EntryList([self.entry], sized_for=both), width=70).splitlines()
+        first = render(EntryList([self.entry], columns=columns), width=90).splitlines()
+        second = render(EntryList([long_name], columns=columns), width=90).splitlines()
+        stacked = render(EntryList([self.entry], columns=columns), width=70).splitlines()
 
         self.assertEqual(first[0].index("★"), second[0].index("★"))
         self.assertEqual(stacked[0], "owner/repository", "one long name stacks every entry")
@@ -233,6 +235,10 @@ class DeveloperListTests(unittest.TestCase):
     def test_name_that_repeats_the_login_is_hidden(self):
         self.assertEqual(self.lines([developer("Carol", "carol")]), ["Carol"])
 
+    def test_wrapped_logins_are_separated_from_the_next_developer(self):
+        people = [developer("longusername"), developer("bob", "Robert")]
+        self.assertEqual(self.lines(people, width=10), ["longuserna", "me", "", "bob", "Robert"])
+
     def test_columns_without_any_value_are_left_out(self):
         developers = [developer("alice", "", "alice/widget"), developer("bob-b")]
 
@@ -254,7 +260,9 @@ class DeveloperListTests(unittest.TestCase):
         alice = developer("alice", "Alice A.", "alice/widget")
         longer = developer("a-much-longer-login", "A Much Longer Name", "longer/repository")
 
-        [line] = render(DeveloperList([alice], sized_for=[alice, longer])).splitlines()
+        [line] = render(
+            DeveloperList([alice], columns=DeveloperColumns.measure([alice, longer]))
+        ).splitlines()
 
         self.assertEqual(line.index("Alice A."), len("a-much-longer-login") + 3)
         self.assertEqual(
@@ -264,6 +272,9 @@ class DeveloperListTests(unittest.TestCase):
 
 class FetchedViewTests(unittest.TestCase):
     """Tests for the output of a fetch."""
+
+    def test_empty_batches_produce_no_listing(self):
+        self.assertEqual(render(fetched_view([])), "")
 
     def test_heading_counts_the_entries_and_explains_the_glyphs_for_the_range(self):
         cases = (
@@ -355,6 +366,18 @@ class HistoryViewTests(unittest.TestCase):
     """Tests for the history output."""
 
     TODAY = date(2026, 3, 10)
+
+    def test_history_measures_each_kind_only_once_across_days(self):
+        days = [local_noon(2026, 3, i) for i in range(10, 0, -1)]
+        repositories = [repository(f"o/p{day.day}", first_seen_at=day) for day in days]
+        developers = [
+            Entry("developer", "alice", "https://github.com/alice", first_seen_at=day)
+            for day in days
+        ]
+        for entries, columns in ((repositories, RepositoryColumns), (developers, DeveloperColumns)):
+            with patch.object(columns, "measure", wraps=columns.measure) as measure:
+                render(history_view(entries[0].kind, entries, len(entries), today=self.TODAY))
+                measure.assert_called_once()
 
     def test_entries_are_grouped_under_the_local_day_they_were_shown(self):
         entries = [
@@ -600,7 +623,10 @@ class ConsoleTests(unittest.TestCase):
 
     def test_error_console_writes_to_stderr(self):
         errors = StringIO()
-        with patch.object(sys, "stderr", errors):
+        with (
+            patch.dict(os.environ, {"COLUMNS": "80"}, clear=True),
+            patch.object(sys, "stderr", errors),
+        ):
             make_console(stderr=True).print("a note")
 
         self.assertEqual(errors.getvalue(), "a note\n")

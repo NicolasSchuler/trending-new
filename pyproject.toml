@@ -14,14 +14,14 @@ requires-python = ">=3.11"
 dependencies = [
     "beautifulsoup4>=4.12,<5",
     "requests>=2.32,<3",
-    "rich>=13,<15",
+    "rich>=14.3.0,<15",
 ]
 
 [project.scripts]
 trending-new = "trending_new.cli:main"
 
 [dependency-groups]
-dev = ["pyright>=1.1.400", "ruff>=0.17"]
+dev = ["coverage>=7.17,<8", "pyright>=1.1.400", "ruff>=0.17"]
 # Only needed to build the standalone executables: `uv sync --group build`.
 build = ["pyinstaller>=6,<7"]
 
@@ -30,6 +30,11 @@ path = "src/trending_new/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/trending_new"]
+
+[tool.coverage.run]
+branch = true
+source = ["src/trending_new"]
+patch = ["subprocess"]
 
 [tool.pyright]
 include = ["src", "tests", "docs"]

@@ -18,7 +18,7 @@ These are rejected with exit status 2 before anything is fetched:
 - `--language` or `--spoken-language` together with `--developers`.
 - An option that belongs to another command, such as `--limit` without `history`. The message names the commands that accept it.
 - An empty value for `--language` or `--spoken-language`, for example from an unset shell variable. The one exception is `history --search ""`, which is accepted and matches everything.
-- A `--limit` that is not a whole number of at least 1.
+- A `--limit` outside the whole numbers from 1 to 9223372036854775807.
 - A second command word, or a word that is not a command.
 
 `--open` also needs an interactive terminal on standard input. Without one, the run stops with exit status 1, again before anything is fetched. `--peek` can be combined with `--open` and with `--json`.
@@ -51,7 +51,7 @@ The first line names the list and the filters. The second counts the new entries
 - Names are links to the GitHub page in terminals that support them. Descriptions wrap to fit.
 - Listings and history are at most 100 columns wide, however wide the terminal is.
 - When the longest name and the numbers do not fit on one line, the language and numbers move to their own line below the name, for every entry at once. A count line that does not fit shortens its legend, as in `3 new repositories · ★ total · ↑ today`.
-- Developer sections show the login, the display name, and the popular repository GitHub lists for the developer. The display name is left out when it equals the login. On a narrow terminal, the name and the repository stack beside the login.
+- Developer sections show the login, the display name, and the popular repository GitHub lists for the developer. The display name is left out when it equals the login. On a narrow terminal, the name and the repository stack beside the login. If there is no room beside it, the login wraps and the details follow below.
 
 **History** starts with "Previously shown repositories" (or developers) and a count line. The entries follow, grouped under a rule for each day they were first shown, in local time: Today, Yesterday, then dates such as Thu 3 Dec. One day can mix lists, so each gain names its list: `/ day`, `/ wk`, or `/ mo`. Stars and gains are the values from when the entry was first shown, not current ones. The count line says `showing N of M` when more entries match than `--limit` lets through.
 
@@ -78,7 +78,7 @@ The parts of the "Nothing new" line:
 
 On a narrow terminal, the line drops the lists and filters first, then the count. Unlike listings, it is not held to 100 columns, so with several filters it can be wider. With `--json`, each case in the table prints `[]` instead.
 
-`forget` prints `Forgot 2 repository entries: owner/repo, other/repo` on standard output, with the names as you typed them. Names it cannot find are reported on standard error as `trending-new: not found in repository history: owner/typo`, with exit status 1; the names it found are still removed.
+`forget` prints `Forgot 2 repository entries: owner/repo, other/repo` on standard output. It treats everything after `--` as an identifier. It trims surrounding spaces and slashes and uses the first spelling of each name, ignoring case. Names it cannot find are reported on standard error as `trending-new: not found in repository history: owner/typo`, with exit status 1. The names it found are still removed.
 
 `--open` prints `Opening https://github.com/owner/repo` on standard output for each page it opens. If no browser can be started, it says so on standard error, and the exit status stays 0.
 
@@ -93,8 +93,8 @@ On a narrow terminal, the line drops the lists and filters first, then the count
 | `url` | string | the repository's page | the profile page | never |
 | `description` | string or null | the description | the display name | GitHub shows none, or a display name equals the login |
 | `language` | string or null | the language as GitHub shows it | null | GitHub shows none |
-| `stars` | integer or null | total stars | null | GitHub shows no count |
-| `gained_stars` | integer or null | stars gained today, this week, or this month, depending on `trending_range` | null | GitHub shows no count |
+| `stars` | integer or null | total stars | null | the count is missing, unreadable, or too large to store |
+| `gained_stars` | integer or null | stars gained today, this week, or this month, depending on `trending_range` | null | the count is missing, unreadable, or too large to store |
 | `trending_range` | string or null | `"daily"`, `"weekly"`, or `"monthly"` | null | always, for developers |
 | `popular_repo` | string or null | null | the popular repository as `owner/repo` | GitHub shows none |
 | `language_color` | string or null | GitHub's colour for the language, as `#rrggbb` | null | the colour is unknown |
@@ -155,12 +155,12 @@ Exit status 1 means one of these:
 
 - GitHub could not be reached, or answered with an error. Temporary failures are retried first.
 - GitHub does not know a requested language or spoken-language code.
-- A Trending page no longer has the structure trending-new expects.
-- The state file could not be opened, upgraded, or written, or another run kept it busy for more than 5 seconds.
+- A Trending page no longer has the structure trending-new expects, or its menus do not confirm a requested filter on a page with results.
+- The state file could not be opened, upgraded, or written, a newer release has upgraded it beyond this version, or another run kept it busy for more than 5 seconds.
 - `forget` did not find one of the names. The names it found are still removed.
 - `--open` had no interactive terminal, the numbered prompt got an answer it could not read, or fzf failed.
 - The output could not be encoded in the locale's character set.
-- Standard output was closed, or the reader closed the pipe before everything was written. A closed pipe prints no message.
+- Standard output was closed, the destination could not accept the output, or the reader closed the pipe before everything was written. A closed pipe prints no message.
 
 ## Environment variables
 
@@ -171,7 +171,8 @@ Exit status 1 means one of these:
 | `FORCE_COLOR`, `TTY_COMPATIBLE` | A non-empty `FORCE_COLOR`, or `TTY_COMPATIBLE=1`, keeps colour, bold, and links even when the output goes to a pipe or a file. `TTY_COMPATIBLE=0` gives plain output, even on a terminal. |
 | `XDG_DATA_HOME` | The base folder for the state file (see [Files](#files)). It is used only when it is an absolute path; otherwise it is ignored. |
 | `TERM` | `dumb` or `unknown` gives plain output and no progress line. |
-| `COLUMNS` | A whole number sets the width the output is laid out for, in place of the terminal's. Listings and history still stop at 100 columns. When no terminal can be measured, as under cron, the width is 80. |
+| `COLUMNS` | A positive whole number sets the width in place of the terminal's. Listings and history still stop at 100 columns. A width of zero or an unmeasurable terminal gives a width of 80. |
+| `FZF_DEFAULT_OPTS`, `FZF_DEFAULT_OPTS_FILE` | The picker ignores these settings so that extra output from fzf cannot be mistaken for a selection. |
 | `LC_ALL`, `LC_CTYPE`, `LANG` | The locale must use an encoding that can represent the output, such as UTF-8 (`en_US.UTF-8`). Otherwise the run stops with exit status 1 and records nothing. |
 | `HTTPS_PROXY`, `NO_PROXY`, `REQUESTS_CA_BUNDLE` | Honoured by the HTTP library, requests: a proxy for the requests to GitHub, hosts that bypass it, and a certificate bundle to trust in place of the built-in one. |
 
@@ -182,9 +183,11 @@ Everything trending-new remembers is in one SQLite database, on macOS and Linux 
 - `~/.local/share/trending-new/state.sqlite3`, or
 - `$XDG_DATA_HOME/trending-new/state.sqlite3` when `XDG_DATA_HOME` is an absolute path.
 
-The file and its folder are created on first use. The database has one row for each entry it has recorded, holding the values from when the entry was first shown: name, link, description, language and colour, stars, gain, list, popular repository, and the time. `history` reads these rows and `forget` deletes them.
+The first run without `--peek` creates the file and its folder if needed. The database keeps the name, link, description, language and colour, stars, gain, list, popular repository, and time from when each entry was first shown.
 
-A newer release upgrades the database of an earlier one the first time it opens it, so your history carries over. There is no configuration file. Deleting the folder, for example with `rm -r ~/.local/share/trending-new`, resets everything: the next run shows all entries as new.
+The first run without `--peek` upgrades older databases. Where older releases recorded several spellings of a name, history shows the earliest entry. If timestamps tie, the first row recorded wins. A peek uses the same first-seen times even before the upgrade. The database retains the other rows until you forget that name, which removes all its spellings. If the file uses a newer database format, upgrade trending-new before using it.
+
+There is no configuration file. Deleting the folder, for example with `rm -r ~/.local/share/trending-new`, resets everything. The next run shows all entries as new.
 
 ## How a run works
 
@@ -194,13 +197,15 @@ An entry is new when it has never been recorded. Names are compared without rega
 
 ### Fetching
 
-Every requested list (one per language) is fetched before anything is shown, at most four at a time. It is all or nothing: as soon as one page fails for good, the run stops, and nothing is shown or recorded. GitHub answers an unknown language or spoken-language code with an ordinary page that ignores the filter. trending-new notices this and stops with an error instead of showing that page.
+Every requested list (one per language) is fetched before anything is shown, at most four at a time. If a page fails for good, the run stops scheduling work and cancels retry waits. Requests already in flight may finish. Nothing is shown or recorded. GitHub can ignore an unknown filter, so trending-new checks the selected menus before accepting a page with results.
 
 ### Recording
 
-Entries are recorded once the output has been written to standard output, not when you read it. `trending-new | head` therefore records the entries that `head` cut off; use `--peek` when piping into `head` or a pager. If the run fails or is interrupted before the output is written, or the reader closes the pipe before everything is written, nothing is recorded.
+Entries are recorded after the output has been written to standard output. A reader such as `head` can accept more than it shows. Use `--peek` when piping into `head` or a pager. If writing the output fails or is interrupted, the run records nothing.
 
-A state file that cannot be written is reported before anything is shown. A run that records takes a lock on the state file and waits up to 5 seconds for another run that holds it; after that it stops with "in use by another trending-new run". `--peek` takes no lock. Two recording runs never show the same entry.
+Recording runs take turns. A run waits up to 5 seconds for the write lock. If it cannot start recording or insert the entries, it stops before printing. If the final commit fails after printing, the command exits with status 1 and warns that the entries may appear again. Scripts should check the exit status even when they receive complete JSON. Picking entries happens after recording, so a picker error leaves the entries recorded.
+
+`--peek` reads an existing history without creating or upgrading it. It can take a short read lock and never requests a write lock. With no history, every entry is new.
 
 ### Retries and timeouts
 

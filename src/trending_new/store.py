@@ -6,12 +6,24 @@ from collections.abc import Generator, Iterable, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import NamedTuple
 
 from trending_new.errors import TrendingError
-from trending_new.models import RANGES, Entry, Kind, without_control_characters
+from trending_new.models import (
+    RANGES,
+    Entry,
+    EntryKey,
+    Kind,
+    entry_key,
+    normalize_language,
+    without_control_characters,
+)
 
-SCHEMA_VERSION = 1
-"""Value of `PRAGMA user_version` once the `seen` table has every column this code uses."""
+_IDENTITY_SCHEMA = 2
+"""First schema with a single active spelling per case-insensitive name."""
+
+SCHEMA_VERSION = 3
+"""Value of `PRAGMA user_version` once the history has every required column and index."""
 
 # Columns that databases created by earlier releases may lack.
 _LATER_COLUMNS = (
@@ -21,9 +33,24 @@ _LATER_COLUMNS = (
     ("trending_range", "TEXT"),
     ("popular_repo", "TEXT"),
     ("language_color", "TEXT"),
+    ("legacy_duplicate", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 _BUSY_ERROR_CODES = (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
+class HistoryResult(NamedTuple):
+    """A page and the total matches in the same history snapshot."""
+
+    entries: list[Entry]
+    total: int
+
+
+class ForgetResult(NamedTuple):
+    """Names removed and names absent, keeping their first requested spelling."""
+
+    removed: list[str]
+    missing: list[str]
 
 
 def state_path() -> Path:
@@ -73,11 +100,21 @@ def immediate_transaction(database: sqlite3.Connection) -> Generator[None, None,
     database.execute("BEGIN IMMEDIATE")
     try:
         yield
+        database.commit()
     except BaseException:
         database.rollback()
         raise
-    else:
-        database.commit()
+
+
+def _schema_version(database: sqlite3.Connection) -> int:
+    """Reject future formats before attempting either reads or upgrades."""
+    version = database.execute("PRAGMA user_version").fetchone()[0]
+    if version > SCHEMA_VERSION:
+        raise TrendingError(
+            f"The state database {state_path()} was created by a newer version. "
+            "Upgrade trending-new to use it."
+        )
+    return version
 
 
 def connect_database() -> sqlite3.Connection:
@@ -102,8 +139,8 @@ def connect_database() -> sqlite3.Connection:
     try:
         database.row_factory = sqlite3.Row
         database.create_function("normalize_language", 1, normalize_language, deterministic=True)
-        database.create_function("contains_text", 2, contains_text, deterministic=True)
-        if database.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
+        database.create_function("contains_text", 2, _contains_text, deterministic=True)
+        if _schema_version(database) < SCHEMA_VERSION:
             _upgrade_schema(database)
     except sqlite3.Error as error:
         database.close()
@@ -114,6 +151,26 @@ def connect_database() -> sqlite3.Connection:
     return database
 
 
+@contextmanager
+def peek_database() -> Generator[sqlite3.Connection | None, None, None]:
+    """Read identity and time from any supported schema without creating or migrating it."""
+    path = state_path()
+    try:
+        path.stat()
+    except FileNotFoundError:
+        yield None
+        return
+    except OSError as error:
+        raise TrendingError(f"Could not inspect the state database {path}: {error}") from error
+
+    database = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+    try:
+        _schema_version(database)
+        yield database
+    finally:
+        database.close()
+
+
 def _upgrade_schema(database: sqlite3.Connection) -> None:
     """Create the `seen` table or add the columns it lacks, then stamp the schema version.
 
@@ -121,42 +178,83 @@ def _upgrade_schema(database: sqlite3.Connection) -> None:
     each step is skipped when an earlier upgrade has already done it.
     """
     with immediate_transaction(database):
+        version = _schema_version(database)
+        if version == SCHEMA_VERSION:
+            return
+        if version < _IDENTITY_SCHEMA:
+            _create_identity_schema(database)
         database.execute("""
-            CREATE TABLE IF NOT EXISTS seen (
-                kind TEXT NOT NULL,
-                identifier TEXT NOT NULL,
-                first_seen_at TEXT NOT NULL,
-                last_seen_at TEXT NOT NULL,
-                url TEXT NOT NULL,
-                description TEXT NOT NULL,
-                language TEXT,
-                stars INTEGER,
-                gained_stars INTEGER,
-                trending_range TEXT,
-                popular_repo TEXT,
-                language_color TEXT,
-                PRIMARY KEY (kind, identifier)
-            )
+            CREATE INDEX seen_legacy_identity ON seen(kind, identifier COLLATE NOCASE)
+            WHERE legacy_duplicate = 1
         """)
-        existing_columns = {row[1] for row in database.execute("PRAGMA table_info(seen)")}
-        for column, column_type in _LATER_COLUMNS:
-            if column not in existing_columns:
-                # Column names and types come from the constant above, never from input.
-                database.execute(f"ALTER TABLE seen ADD COLUMN {column} {column_type}")
         database.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
-def entry_key(entry: Entry) -> tuple[str, str]:
-    """Return what makes an entry the same as a recorded one: its kind and case-folded name."""
-    return entry.kind, entry.identifier.casefold()
+def _create_identity_schema(database: sqlite3.Connection) -> None:
+    """Create or upgrade the history so one row per name is active."""
+    database.execute("""
+        CREATE TABLE IF NOT EXISTS seen (
+            kind TEXT NOT NULL,
+            identifier TEXT NOT NULL,
+            first_seen_at TEXT NOT NULL,
+            last_seen_at TEXT NOT NULL,
+            url TEXT NOT NULL,
+            description TEXT NOT NULL,
+            language TEXT,
+            stars INTEGER,
+            gained_stars INTEGER,
+            trending_range TEXT,
+            popular_repo TEXT,
+            language_color TEXT,
+            legacy_duplicate INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (kind, identifier)
+        )
+    """)
+    existing_columns = {row[1] for row in database.execute("PRAGMA table_info(seen)")}
+    for column, column_type in _LATER_COLUMNS:
+        if column not in existing_columns:
+            # Column names and types come from the constant above, never from input.
+            database.execute(f"ALTER TABLE seen ADD COLUMN {column} {column_type}")
+    # Older versions could record more than one spelling. Preserve every snapshot,
+    # but use only the earliest one for listing and recording.
+    database.execute("""
+        UPDATE seen SET legacy_duplicate = 1 WHERE rowid IN (
+            SELECT rowid FROM (
+                SELECT rowid, ROW_NUMBER() OVER (
+                    PARTITION BY kind, identifier COLLATE NOCASE
+                    ORDER BY first_seen_at, rowid
+                ) AS occurrence FROM seen
+            ) WHERE occurrence > 1
+        )
+    """)
+    database.execute("""
+        CREATE UNIQUE INDEX seen_identity ON seen(kind, identifier COLLATE NOCASE)
+        WHERE legacy_duplicate = 0
+    """)
+    database.execute("""
+        CREATE INDEX seen_chronology ON seen(kind, first_seen_at DESC)
+        WHERE legacy_duplicate = 0
+    """)
 
 
-def seen_keys(database: sqlite3.Connection) -> set[tuple[str, str]]:
-    """Return the `entry_key` of every recorded entry."""
-    return {
-        (kind, identifier.casefold())
-        for kind, identifier in database.execute("SELECT kind, identifier FROM seen")
-    }
+def seen_keys(
+    database: sqlite3.Connection, kind: Kind, identifiers: Sequence[str]
+) -> set[EntryKey]:
+    """Look up only this run's candidates, in batches below SQLite's variable limit."""
+    if not identifiers:
+        return set()
+    active = "AND legacy_duplicate = 0" if _schema_version(database) >= _IDENTITY_SCHEMA else ""
+    batch_size = min(500, database.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) - 1)
+    known: set[EntryKey] = set()
+    for start in range(0, len(identifiers), batch_size):
+        batch = identifiers[start : start + batch_size]
+        placeholders = ", ".join("?" * len(batch))
+        query = (
+            f"SELECT identifier FROM seen WHERE kind = ? {active} "  # noqa: S608
+            f"AND identifier COLLATE NOCASE IN ({placeholders})"
+        )
+        known.update(entry_key(kind, row[0]) for row in database.execute(query, (kind, *batch)))
+    return known
 
 
 def record_seen(
@@ -175,6 +273,8 @@ def record_seen(
         entries: The entries to record.
         recorded_at: The time to stamp the rows with; the current time when None.
     """
+    if not database.in_transaction:
+        raise RuntimeError("Recording entries requires an active transaction.")
     timestamp = (recorded_at or datetime.now(UTC)).isoformat()
     database.executemany(
         """
@@ -203,12 +303,7 @@ def record_seen(
     )
 
 
-def normalize_language(value: str | None) -> str | None:
-    """Return `value` case-folded with spaces replaced by hyphens, or None if it is empty."""
-    return value.casefold().replace(" ", "-") if value else None
-
-
-def contains_text(haystack: str | None, needle: str) -> bool:
+def _contains_text(haystack: str | None, needle: str) -> bool:
     """Return whether `needle` occurs in `haystack`, ignoring case.
 
     `needle` must already be case-folded; a None `haystack` counts as empty.
@@ -246,6 +341,68 @@ def _entry_from_row(row: sqlite3.Row) -> Entry:
     )
 
 
+@contextmanager
+def read_snapshot(database: sqlite3.Connection) -> Generator[None, None, None]:
+    """Share one snapshot between queries, preserving any enclosing transaction."""
+    if database.in_transaction:
+        yield
+        return
+    with database:
+        database.execute("BEGIN")
+        yield
+
+
+def _history_filter(
+    kind: Kind, languages: Sequence[str], search: str | None
+) -> tuple[str, list[object]]:
+    """Build the same parameterised conditions for counting and listing entries."""
+    conditions = ["kind = ?", "legacy_duplicate = 0"]
+    parameters: list[object] = [kind]
+    if languages:
+        normalized = sorted({normalize_language(language) or "" for language in languages})
+        placeholders = ", ".join("?" * len(normalized))
+        conditions.append(f"normalize_language(language) IN ({placeholders})")
+        parameters.extend(normalized)
+    if search:
+        conditions.append("(contains_text(identifier, ?) OR contains_text(description, ?))")
+        parameters.extend([search.casefold()] * 2)
+    return " AND ".join(conditions), parameters
+
+
+def _history_rows(
+    database: sqlite3.Connection, where: str, parameters: Sequence[object], limit: int
+) -> list[sqlite3.Row]:
+    """Apply the limit after filtering, preserving insertion order within each run."""
+    query = (
+        f"SELECT * FROM seen WHERE {where} "  # noqa: S608
+        "ORDER BY first_seen_at DESC, rowid LIMIT ?"
+    )
+    return database.execute(query, (*parameters, limit)).fetchall()
+
+
+def _history_entries(rows: Sequence[sqlite3.Row]) -> list[Entry]:
+    """Validate the entire page before handing any of it to the caller."""
+    try:
+        return [_entry_from_row(row) for row in rows]
+    except ValueError as error:
+        raise TrendingError(
+            f"Invalid entry in the state database {state_path()}: {error}"
+        ) from error
+
+
+def load_history_entries(
+    database: sqlite3.Connection,
+    kind: Kind,
+    *,
+    limit: int,
+    languages: Sequence[str] = (),
+    search: str | None = None,
+) -> list[Entry]:
+    """Return the same page as `load_history` without counting matches beyond the limit."""
+    where, parameters = _history_filter(kind, languages, search)
+    return _history_entries(_history_rows(database, where, parameters, limit))
+
+
 def load_history(
     database: sqlite3.Connection,
     kind: Kind,
@@ -253,7 +410,7 @@ def load_history(
     limit: int,
     languages: Sequence[str] = (),
     search: str | None = None,
-) -> tuple[list[Entry], int]:
+) -> HistoryResult:
     """Return recorded entries of one kind, newest first, and how many match in total.
 
     Entries recorded in the same run keep the order in which they were shown. Filters apply
@@ -272,41 +429,39 @@ def load_history(
         The matching entries with their stored values, at most `limit` of them, and the
         number of entries that match the filters regardless of the limit.
     """
-    conditions = ["kind = ?"]
-    parameters: list[object] = [kind]
-    if languages:
-        normalized = sorted({normalize_language(language) or "" for language in languages})
-        placeholders = ", ".join("?" * len(normalized))
-        conditions.append(f"normalize_language(language) IN ({placeholders})")
-        parameters.extend(normalized)
-    if search:
-        conditions.append("(contains_text(identifier, ?) OR contains_text(description, ?))")
-        parameters.extend([search.casefold()] * 2)
-    # Only the fixed condition snippets above are interpolated; every value is bound as a
-    # parameter.
-    where = " AND ".join(conditions)
+    where, parameters = _history_filter(kind, languages, search)
     count_query = f"SELECT COUNT(*) FROM seen WHERE {where}"  # noqa: S608
-    page_query = (
-        f"SELECT * FROM seen WHERE {where} "  # noqa: S608
-        "ORDER BY first_seen_at DESC, rowid LIMIT ?"
-    )
-    total = database.execute(count_query, parameters).fetchone()[0]
-    rows = database.execute(page_query, (*parameters, limit)).fetchall()
-    return [_entry_from_row(row) for row in rows], total
+    # SELECT alone does not start a shared transaction in sqlite3's default mode.
+    with read_snapshot(database):
+        total = database.execute(count_query, parameters).fetchone()[0]
+        if total == 0:
+            return HistoryResult([], 0)
+        rows = _history_rows(database, where, parameters, limit)
+    return HistoryResult(_history_entries(rows), total)
 
 
 def latest_first_seen(database: sqlite3.Connection, kind: Kind) -> datetime | None:
     """Return when the newest entry of `kind` was recorded, or None if there is none."""
-    row = database.execute("SELECT MAX(first_seen_at) FROM seen WHERE kind = ?", (kind,)).fetchone()
+    if _schema_version(database) >= _IDENTITY_SCHEMA:
+        query = "SELECT MAX(first_seen_at) FROM seen WHERE kind = ? AND legacy_duplicate = 0"
+    else:
+        # A peek at an old history must agree with the first spellings an upgrade keeps.
+        query = """
+            SELECT MAX(first_time) FROM (
+                SELECT MIN(first_seen_at) AS first_time FROM seen
+                WHERE kind = ? GROUP BY identifier COLLATE NOCASE
+            )
+        """
+    row = database.execute(query, (kind,)).fetchone()
     return _parse_timestamp(row[0])
 
 
 def forget_entries(
     database: sqlite3.Connection, kind: Kind, identifiers: Iterable[str]
-) -> tuple[list[str], list[str]]:
+) -> ForgetResult:
     """Delete entries from the seen history so they are shown again on the next run.
 
-    Identifiers are stripped of surrounding whitespace and slashes and exact duplicates are
+    Identifiers are stripped of surrounding whitespace and slashes and duplicate spellings are
     dropped; matching against the history ignores case. All deletions share one transaction.
 
     Args:
@@ -320,11 +475,17 @@ def forget_entries(
     """
     removed: list[str] = []
     missing: list[str] = []
+    distinct: dict[EntryKey, str] = {}
+    for value in identifiers:
+        identifier = value.strip().strip("/")
+        distinct.setdefault(entry_key(kind, identifier), identifier)
+    # Each predicate matches a partial index. An unrestricted delete would have to
+    # search every row of this kind for every requested name.
+    delete = "DELETE FROM seen WHERE kind = ? AND identifier = ? COLLATE NOCASE"
     with immediate_transaction(database):
-        for identifier in dict.fromkeys(value.strip().strip("/") for value in identifiers):
-            deleted = database.execute(
-                "DELETE FROM seen WHERE kind = ? AND identifier = ? COLLATE NOCASE",
-                (kind, identifier),
-            ).rowcount
+        for identifier in distinct.values():
+            parameters = (kind, identifier)
+            deleted = database.execute(delete + " AND legacy_duplicate = 0", parameters).rowcount
+            deleted += database.execute(delete + " AND legacy_duplicate = 1", parameters).rowcount
             (removed if deleted else missing).append(identifier)
-    return removed, missing
+    return ForgetResult(removed, missing)

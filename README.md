@@ -12,7 +12,7 @@ If you check GitHub Trending often, you keep scrolling past the same repositorie
 - **Just your languages.** Only Rust and Go, only descriptions in English, or trending developers instead of repositories.
 - **Straight to the browser.** Names are clickable in terminals that support links, and `--open` lets you pick several entries to open.
 - **A history you can search.** Find the repository you saw last week, even if all you remember is a word from its description.
-- **A failed run costs nothing.** If GitHub cannot be reached, nothing is shown and nothing is recorded.
+- **Safe to retry a failed fetch.** If GitHub cannot be reached, nothing is shown and nothing is recorded.
 - **Ready for scripts.** `--json` prints a JSON array for `jq`, cron jobs, or a morning notification.
 
 ## Install

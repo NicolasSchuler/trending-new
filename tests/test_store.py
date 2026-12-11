@@ -36,6 +36,18 @@ LATER_COLUMNS = {
 NOON = datetime(2026, 3, 1, 12, tzinfo=UTC)
 
 
+def add_retained_spelling(database: sqlite3.Connection, name: str) -> None:
+    """Insert a second spelling as preserved by the case-insensitive history upgrade."""
+    database.execute(
+        """
+        INSERT INTO seen(
+            kind, identifier, first_seen_at, last_seen_at, url, description, legacy_duplicate
+        ) VALUES ('repository', ?, '2026-04-01', '2026-04-01', ?, 'Retained spelling', 1)
+        """,
+        (name, f"https://github.com/{name}"),
+    )
+
+
 class StatePathTests(unittest.TestCase):
     """Tests for where the state file lives."""
 
@@ -124,6 +136,146 @@ class SchemaTests(StateTestCase):
         for columns in upgraded_columns:
             self.assertLessEqual(LATER_COLUMNS, columns)
 
+    def test_failed_index_creation_rolls_back_the_whole_upgrade(self):
+        self.create_first_release_database()
+        old = sqlite3.connect(self.state_file)
+        self.addCleanup(old.close)
+        # A conflicting table name makes the last index creation fail.
+        old.execute("CREATE TABLE seen_legacy_identity (value TEXT)")
+        before = self.columns(old)
+        with self.assertRaisesRegex(TrendingError, "seen_legacy_identity"):
+            self.connect()
+        self.assertEqual(self.columns(old), before)
+        self.assertEqual(old.execute("PRAGMA user_version").fetchone()[0], 0)
+        self.assertEqual(old.execute("SELECT identifier FROM seen").fetchall(), [("old/entry",)])
+
+    def test_upgrading_released_columns_keeps_case_variants_but_shows_earliest_once(self):
+        self.create_first_release_database()
+        with sqlite3.connect(self.state_file) as old:
+            for column, field_type in (
+                ("language", "TEXT"),
+                ("stars", "INTEGER"),
+                ("gained_stars", "INTEGER"),
+                ("trending_range", "TEXT"),
+                ("popular_repo", "TEXT"),
+            ):
+                old.execute(f"ALTER TABLE seen ADD COLUMN {column} {field_type}")
+            old.execute("""
+                INSERT INTO seen VALUES (
+                    'repository', 'Old/Entry', '2025-01-01T10:00:00+00:00',
+                    '2025-01-01T10:00:00+00:00', 'https://github.com/Old/Entry', 'First',
+                    'Rust', 10, 4, 'weekly', NULL
+                )
+            """)
+        old.close()
+        database = self.connect()
+        history = store.load_history(database, "repository", limit=10)
+        self.assertEqual(history.total, 1)
+        self.assertEqual(database.execute("SELECT COUNT(*) FROM seen").fetchone()[0], 2)
+        [first] = history.entries
+        self.assertEqual((first.identifier, first.language, first.stars), ("Old/Entry", "Rust", 10))
+        self.assertEqual(store.latest_first_seen(database, "repository"), first.first_seen_at)
+        with self.assertRaises(sqlite3.IntegrityError), store.immediate_transaction(database):
+            store.record_seen(database, [repository("OLD/ENTRY")])
+        result = store.forget_entries(database, "repository", ["OLD/Entry", "old/entry"])
+        self.assertEqual(result.removed, ["OLD/Entry"])
+        self.assertEqual(result.missing, [])
+        self.assertEqual(database.execute("SELECT COUNT(*) FROM seen").fetchone()[0], 0)
+
+    def test_preceding_schema_with_colours_is_upgraded(self):
+        self.create_first_release_database()
+        old = sqlite3.connect(self.state_file)
+        self.addCleanup(old.close)
+        old.execute("ALTER TABLE seen ADD COLUMN language_color TEXT")
+        old.execute("UPDATE seen SET language_color = '#123456'")
+        old.execute("PRAGMA user_version = 1")
+        old.commit()
+        history = store.load_history(self.connect(), "repository", limit=1)
+        self.assertEqual(history.entries[0].language_color, "#123456")
+
+    def test_peek_and_upgrade_agree_on_first_spellings_and_latest_new_entry(self):
+        self.create_first_release_database()
+        old = sqlite3.connect(self.state_file)
+        with old:
+            for name, date in (
+                ("Old/Entry", "2025-08-15"),  # Same instant as the original old/entry.
+                ("other/project", "2025-09-01"),
+                ("OLD/ENTRY", "2025-10-01"),
+            ):
+                stamp = f"{date}T10:00:00+00:00"
+                old.execute(
+                    "INSERT INTO seen VALUES ('repository', ?, ?, ?, ?, ?)",
+                    (name, stamp, stamp, f"https://github.com/{name}", "Another spelling"),
+                )
+        old.close()
+        before = self.state_file.read_bytes()
+        with store.peek_database() as reader:
+            if reader is None:
+                self.fail("the existing database was ignored")
+            latest = store.latest_first_seen(reader, "repository")
+        self.assertEqual(self.state_file.read_bytes(), before)
+
+        database = self.connect()
+        history = store.load_history(database, "repository", limit=10)
+        self.assertEqual(history.total, 2)
+        other, first = history.entries
+        self.assertEqual((first.identifier, first.description), ("old/entry", "From before."))
+        self.assertEqual(other.identifier, "other/project")
+        self.assertEqual(latest, other.first_seen_at)
+        self.assertEqual(store.latest_first_seen(database, "repository"), latest)
+        self.assertEqual(database.execute("SELECT COUNT(*) FROM seen").fetchone()[0], 4)
+
+    def test_peek_neither_creates_nor_upgrades_and_uses_a_read_only_connection(self):
+        with store.peek_database() as empty:
+            self.assertIsNone(empty)
+        self.assertFalse(self.state_file.parent.exists())
+        self.create_first_release_database()
+        before = self.state_file.read_bytes()
+        with store.peek_database() as database:
+            if database is None:
+                self.fail("the existing database was ignored")
+            self.assertEqual(
+                store.seen_keys(database, "repository", ["OLD/entry"]),
+                {("repository", "old/entry")},
+            )
+            self.assertIsNotNone(store.latest_first_seen(database, "repository"))
+            with self.assertRaises(sqlite3.OperationalError):
+                database.execute("UPDATE seen SET description = 'changed'")
+        self.assertEqual(self.state_file.read_bytes(), before)
+
+    def test_upgrading_an_indexed_history_preserves_the_active_spelling(self):
+        self.record(repository("org/project"), recorded_at=NOON)
+        previous = self.connect()
+        with previous:
+            previous.execute("DROP INDEX IF EXISTS seen_legacy_identity")
+            previous.execute("PRAGMA user_version = 2")
+            add_retained_spelling(previous, "Org/Project")
+        before = self.state_file.read_bytes()
+        with store.peek_database() as reader:
+            if reader is None:
+                self.fail("the existing database was ignored")
+            self.assertEqual(store.latest_first_seen(reader, "repository"), NOON)
+        self.assertEqual(self.state_file.read_bytes(), before)
+
+        upgraded = self.connect()
+        indexes = {row[1] for row in upgraded.execute("PRAGMA index_list(seen)")}
+        self.assertLessEqual({"seen_identity", "seen_chronology", "seen_legacy_identity"}, indexes)
+        self.assertEqual(
+            upgraded.execute("PRAGMA user_version").fetchone()[0], store.SCHEMA_VERSION
+        )
+        self.assertEqual(self.seen_identifiers(), {"org/project", "Org/Project"})
+        history = store.load_history(upgraded, "repository", limit=10)
+        self.assertEqual([entry.identifier for entry in history.entries], ["org/project"])
+        self.assertEqual(upgraded.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+
+    def test_future_database_is_rejected_for_reading_and_recording(self):
+        database = self.connect()
+        database.execute(f"PRAGMA user_version = {store.SCHEMA_VERSION + 1}")
+        with self.assertRaisesRegex(TrendingError, "newer version"):
+            self.connect()
+        with self.assertRaisesRegex(TrendingError, "newer version"), store.peek_database():
+            self.fail("opened a future database")
+
     def test_current_database_can_be_read_while_another_run_is_writing(self):
         self.record(repository("owner/project"))
         writer = self.connect()
@@ -177,15 +329,40 @@ class SchemaTests(StateTestCase):
 class RecordingTests(StateTestCase):
     """Tests for recording entries and telling which ones are recorded."""
 
+    def test_candidate_lookups_are_batched_and_skip_unrequested_entries(self):
+        self.record(repository("o/0"), repository("o/25"), repository("o/other"))
+        database = self.connect()
+        database.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 10)
+        seen = store.seen_keys(database, "repository", [f"O/{i}" for i in range(26)])
+        self.assertEqual(seen, {("repository", "o/0"), ("repository", "o/25")})
+
+    def test_recording_requires_an_explicit_transaction(self):
+        with self.assertRaisesRegex(RuntimeError, "transaction"):
+            store.record_seen(self.connect(), [repository("owner/project")])
+
+    def test_commit_failure_leaves_the_connection_ready_for_a_new_transaction(self):
+        writer = self.connect()
+        writer.execute("PRAGMA busy_timeout = 0")
+        reader = self.connect()
+        reader.execute("BEGIN")
+        reader.execute("SELECT * FROM seen").fetchall()
+        with self.assertRaises(sqlite3.OperationalError), store.immediate_transaction(writer):
+            store.record_seen(writer, [repository("owner/project")])
+        self.assertFalse(writer.in_transaction)
+        reader.rollback()
+        with store.immediate_transaction(writer):
+            store.record_seen(writer, [repository("owner/project")])
+
     def test_recorded_entries_are_known_whatever_their_case(self):
         self.record(repository("Owner/Project"), developer("Alice"))
         database = self.connect()
 
-        seen = store.seen_keys(database)
+        seen = store.seen_keys(database, "repository", ["owner/project", "owner/missing"])
+        seen.update(store.seen_keys(database, "developer", ["ALICE"]))
 
         self.assertEqual(seen, {("repository", "owner/project"), ("developer", "alice")})
-        self.assertIn(store.entry_key(repository("OWNER/project")), seen)
-        self.assertNotIn(store.entry_key(developer("owner/project")), seen)
+        self.assertIn(repository("OWNER/project").key, seen)
+        self.assertNotIn(("developer", "owner/project"), seen)
 
     def test_transaction_that_fails_records_nothing(self):
         database = self.connect()
@@ -194,12 +371,50 @@ class RecordingTests(StateTestCase):
             store.record_seen(database, [repository("owner/project")])
             raise KeyboardInterrupt
 
-        self.assertEqual(store.seen_keys(database), set())
+        self.assertEqual(store.seen_keys(database, "repository", ["owner/project"]), set())
         self.assertFalse(database.in_transaction)
 
 
 class HistoryTests(StateTestCase):
     """Tests for listing what was recorded."""
+
+    def test_reading_inside_a_write_transaction_leaves_rollback_to_the_caller(self):
+        database = self.connect()
+        with self.assertRaises(KeyboardInterrupt), store.immediate_transaction(database):
+            store.record_seen(database, [repository("owner/project")])
+            self.assertEqual(store.load_history(database, "repository", limit=1).total, 1)
+            self.assertTrue(database.in_transaction)
+            raise KeyboardInterrupt
+        self.assertEqual(self.seen_identifiers(), set())
+
+    def test_a_search_without_matches_scans_history_once(self):
+        self.record(repository("o/project"))
+        reader = self.connect()
+        statements = []
+        reader.set_trace_callback(statements.append)
+        history = store.load_history(reader, "repository", search="absent", limit=10)
+        reader.set_trace_callback(None)
+        self.assertEqual(history, store.HistoryResult([], 0))
+        self.assertEqual(sum("FROM seen" in sql for sql in statements), 1)
+        self.assertFalse(reader.in_transaction)
+
+    def test_count_and_entries_share_a_snapshot_while_another_connection_writes(self):
+        reader = self.connect()
+        reader.execute("PRAGMA journal_mode = WAL")
+        self.record(repository("o/first"), repository("o/second"))
+        writer = self.connect()
+        removed = []
+
+        def between_queries(sql):
+            if sql.startswith("SELECT * FROM seen"):
+                removed.extend(store.forget_entries(writer, "repository", ["o/second"]).removed)
+
+        reader.set_trace_callback(between_queries)
+        history = store.load_history(reader, "repository", limit=10)
+        reader.set_trace_callback(None)
+        self.assertEqual(removed, ["o/second"])
+        self.assertEqual((history.total, len(history.entries)), (2, 2))
+        self.assertEqual(store.load_history(reader, "repository", limit=10).total, 1)
 
     def test_newest_run_comes_first_and_each_run_keeps_the_order_it_was_shown_in(self):
         self.record(repository("older/run"), recorded_at=NOON - timedelta(days=1))
@@ -301,6 +516,37 @@ class HistoryTests(StateTestCase):
 
 class ForgetTests(StateTestCase):
     """Tests for removing entries from the history."""
+
+    def test_deletion_uses_both_case_insensitive_indexes(self):
+        self.record(repository("owner/project"))
+        database = self.connect()
+        statements = []
+        database.set_trace_callback(statements.append)
+        store.forget_entries(database, "repository", ["Owner/Project"])
+        database.set_trace_callback(None)
+
+        plans = [
+            row[3]
+            for sql in statements
+            if sql.lstrip().startswith("DELETE")
+            for row in database.execute("EXPLAIN QUERY PLAN " + sql)
+        ]
+        for index in ("seen_identity", "seen_legacy_identity"):
+            self.assertTrue(any(index in plan and "identifier=?" in plan for plan in plans), plans)
+
+    def test_failed_legacy_deletion_restores_all_spellings_and_earlier_removals(self):
+        self.record(repository("o/first"), repository("o/next"))
+        database = self.connect()
+        with database:
+            add_retained_spelling(database, "O/Next")
+            database.execute("""
+                CREATE TRIGGER block_old BEFORE DELETE ON seen WHEN OLD.legacy_duplicate = 1
+                BEGIN SELECT RAISE(ABORT, 'retained row blocked'); END
+            """)
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "retained row blocked"):
+            store.forget_entries(database, "repository", ["o/first", "O/NEXT"])
+        self.assertFalse(database.in_transaction)
+        self.assertEqual(self.seen_identifiers(), {"o/first", "o/next", "O/Next"})
 
     def test_forgetting_ignores_case_and_reports_what_was_missing(self):
         self.record(repository("owner/project"), repository("owner/other"))

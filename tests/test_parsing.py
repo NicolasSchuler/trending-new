@@ -1,0 +1,289 @@
+"""Contract tests for the GitHub HTML adapter."""
+
+import unittest
+
+from bs4 import BeautifulSoup
+
+from tests.support import saved_page
+from trending_new import PROJECT_URL, parsing
+from trending_new.errors import TrendingError
+from trending_new.models import Page
+
+DAILY = Page("repository", "daily")
+# The wording, including the typographic apostrophe, is GitHub's.
+BLANK_STATE = (
+    '<div class="blankslate"><h2 class="blankslate-heading">It looks like we don’t have any '  # noqa: RUF001
+    "trending repositories for your choices.</h2></div>"
+)
+
+
+def filter_menu(menu_id: str, selected: str) -> str:
+    """Return the markup of a filter menu that shows `selected` as its current value."""
+    return (
+        f'<details id="{menu_id}"><summary class="select-menu-button btn-link">Filter: '
+        f'<span class="text-bold" data-menu-button=""> {selected} </span></summary></details>'
+    )
+
+
+def document(*parts: str) -> BeautifulSoup:
+    """Parse a page made of the given pieces of markup."""
+    return BeautifulSoup("<main>" + "".join(parts) + "</main>", "html.parser")
+
+
+def repository_row(path: str, extra: str = "") -> str:
+    """Return a minimal repository row whose heading links to `path`."""
+    return f'<article class="Box-row"><h2><a href="{path}">name</a></h2>{extra}</article>'
+
+
+class ParseRepositoriesTests(unittest.TestCase):
+    """Tests for reading repositories from a Trending page."""
+
+    def test_populated_pages_must_confirm_the_requested_language(self):
+        requested = Page("repository", "daily", "python")
+        for markup in (
+            "",
+            '<link rel="canonical" href="https://github.com/trending/python">',
+            filter_menu("select-menu-language", "Go"),
+            '<link rel="canonical" href="https://github.com/trending/go">'
+            + filter_menu("select-menu-language", "Go"),
+            '<link rel="canonical" href="https://github.com/explore">'
+            + filter_menu("select-menu-language", "Go"),
+            '<link rel="canonical" href="https://[broken">'
+            + filter_menu("select-menu-language", "Go"),
+        ):
+            with self.subTest(markup=markup), self.assertRaisesRegex(TrendingError, "verify"):
+                parsing.parse_repositories(document(markup, repository_row("/a/b")), requested)
+
+    def test_language_aliases_are_confirmed_by_their_canonical_link(self):
+        for alias, display in (("cpp", "C++"), ("csharp", "C#"), ("bash", "Shell")):
+            markup = (
+                f'<link rel="canonical" href="https://github.com/trending/{alias}">'
+                + filter_menu("select-menu-language", display)
+            )
+            requested = Page("repository", "daily", alias)
+            with self.subTest(alias=alias):
+                result = parsing.parse_repositories(
+                    document(markup, repository_row("/a/b")), requested
+                )
+                self.assertEqual(result[0].identifier, "a/b")
+
+    def test_empty_page_rejects_contradictory_filter_menus(self):
+        wrong_language = document(filter_menu("select-menu-language", "Go"), BLANK_STATE)
+        with self.assertRaisesRegex(TrendingError, "verify"):
+            parsing.parse_repositories(wrong_language, Page("repository", "daily", "python"))
+
+        wrong_spoken = document(
+            filter_menu("select-menu-spoken-language", "Chinese").replace(
+                "</details>",
+                '<a aria-checked="true" href="/trending?spoken_language_code=zh">Chinese</a>'
+                "</details>",
+            ),
+            BLANK_STATE,
+        )
+        with self.assertRaisesRegex(TrendingError, "verify"):
+            parsing.parse_repositories(
+                wrong_spoken, Page("repository", "daily", spoken_language="en")
+            )
+
+    def test_display_names_and_url_spellings_match(self):
+        for url, display in (
+            ("jupyter-notebook", "Jupyter Notebook"),
+            ("c++", "C++"),
+            ("unknown", "Unknown languages"),
+        ):
+            menu = filter_menu("select-menu-language", display)
+            requested = Page("repository", "daily", url)
+            with self.subTest(url=url):
+                result = parsing.parse_repositories(
+                    document(menu, repository_row("/a/b")), requested
+                )
+                self.assertEqual(result[0].identifier, "a/b")
+
+    def test_spoken_language_uses_the_selected_code_and_requires_confirmation(self):
+        requested = Page("repository", "daily", spoken_language="en")
+        menu = filter_menu("select-menu-spoken-language", "English")
+        link = '<a aria-checked="true" href="/trending?spoken_language_code=en">English</a>'
+        valid = menu.replace("</details>", link + "</details>")
+        row = repository_row("/a/b")
+        self.assertEqual(len(parsing.parse_repositories(document(valid, row), requested)), 1)
+        for markup in (
+            "",
+            menu,
+            valid.replace("=en", "=zh"),
+            valid.replace(link, link + link),
+            valid.replace("/trending?", "https://[broken/?"),
+        ):
+            with self.subTest(markup=markup), self.assertRaisesRegex(TrendingError, "verify"):
+                parsing.parse_repositories(document(markup, row), requested)
+
+    def test_reads_every_field_of_a_saved_page(self):
+        first, second, third = parsing.parse_repositories(saved_page("repositories"), DAILY)
+
+        self.assertEqual(first.kind, "repository")
+        self.assertEqual(first.identifier, "acme/rocket-engine")
+        self.assertEqual(first.url, "https://github.com/acme/rocket-engine")
+        self.assertEqual(
+            first.description,
+            "A fast engine for rockets & other things: one-click install for every platform.",
+        )
+        self.assertEqual(first.language, "C++")
+        self.assertEqual(first.language_color, "#f34b7d")
+        self.assertEqual(first.stars, 52_509)
+        self.assertEqual(first.gained_stars, 804)
+        self.assertEqual(first.trending_range, "daily")
+        self.assertIsNone(first.popular_repo)
+        self.assertIsNone(first.first_seen_at)
+
+        self.assertEqual(second.identifier, "beta-org/handbook")
+        self.assertIsNone(second.language)
+        self.assertIsNone(second.language_color)
+        self.assertEqual(second.stars, 1_204)
+
+        self.assertEqual(third.identifier, "gamma/notes.v2_draft")
+        self.assertEqual(third.description, "")
+        self.assertEqual(third.language, "Jupyter Notebook")
+        self.assertEqual(third.language_color, "#da5b0b")
+        self.assertEqual(third.gained_stars, 1)
+
+    def test_entries_carry_the_range_of_the_page(self):
+        entries = parsing.parse_repositories(
+            saved_page("repositories"), Page("repository", "monthly")
+        )
+
+        self.assertEqual({entry.trending_range for entry in entries}, {"monthly"})
+
+    def test_counts_must_fit_the_history_even_when_the_page_has_thousands_of_digits(self):
+        largest = 9_223_372_036_854_775_807
+        for text, expected in (
+            (f"{largest:,}", largest),
+            (str(largest + 1), None),
+            ("9" * 5000, None),
+            ("0" * 5000 + "42", 42),
+            ("0", 0),
+        ):
+            with self.subTest(expected=expected):
+                metrics = (
+                    f'<a href="/a/b/stargazers">{text}</a>'
+                    f'<span class="float-sm-right">{text} stars today</span>'
+                )
+                page = document(repository_row("/a/b", metrics))
+                [entry] = parsing.parse_repositories(page, DAILY)
+                self.assertEqual((entry.stars, entry.gained_stars), (expected, expected))
+
+    def test_rows_without_a_repository_link_are_skipped(self):
+        page = document(
+            repository_row("/orgs/acme/people"),
+            repository_row("/acme/rocket"),
+            '<article class="Box-row"><h2>no link</h2></article>',
+        )
+
+        entries = parsing.parse_repositories(page, DAILY)
+
+        self.assertEqual([entry.identifier for entry in entries], ["acme/rocket"])
+
+    def test_language_colour_is_normalised_or_dropped(self):
+        cases = (
+            ("background-color: #ABC", "#aabbcc"),
+            ("background-color:#3572A5;", "#3572a5"),
+            ("background-color: red", None),
+            ("", None),
+        )
+        for style, expected in cases:
+            with self.subTest(style=style):
+                dot = f'<span class="repo-language-color" style="{style}"></span>'
+                [entry] = parsing.parse_repositories(document(repository_row("/a/b", dot)), DAILY)
+                self.assertEqual(entry.language_color, expected)
+
+    def test_text_is_put_on_one_line_without_control_characters(self):
+        description = "<p>Clears\x1b[2J the\tscreen\n  and rings\x07 the bell</p>"
+
+        [entry] = parsing.parse_repositories(document(repository_row("/a/b", description)), DAILY)
+
+        self.assertEqual(entry.description, "Clears[2J the screen and rings the bell")
+
+    def test_nothing_trending_for_a_known_language_is_an_empty_result(self):
+        named_blank_state = (
+            '<div class="blankslate"><h2 class="blankslate-heading">It looks like we don’t '  # noqa: RUF001
+            "have any trending repositories for COBOL.</h2></div>"
+        )
+        for blank in (BLANK_STATE, named_blank_state):
+            with self.subTest(blank=blank):
+                page = document(filter_menu("select-menu-language", "COBOL"), blank)
+                self.assertEqual(
+                    parsing.parse_repositories(page, Page("repository", "daily", "cobol")), []
+                )
+
+    def test_blank_state_without_filter_menus_is_an_empty_result(self):
+        self.assertEqual(
+            parsing.parse_repositories(document(BLANK_STATE), Page("repository", "daily", "cobol")),
+            [],
+        )
+
+    def test_unknown_language_is_reported_by_name(self):
+        page = document(filter_menu("select-menu-language", "Any"), BLANK_STATE)
+
+        with self.assertRaisesRegex(TrendingError, 'does not know the language "pythn"'):
+            parsing.parse_repositories(page, Page("repository", "daily", "pythn"))
+
+    def test_unknown_spoken_language_is_reported_even_when_rows_are_listed(self):
+        page = document(
+            filter_menu("select-menu-spoken-language", "Any"),
+            filter_menu("select-menu-language", "Python"),
+            repository_row("/acme/rocket"),
+        )
+
+        with self.assertRaisesRegex(TrendingError, 'spoken language code "zz"'):
+            parsing.parse_repositories(page, Page("repository", "daily", "python", "zz"))
+
+    def test_unfiltered_page_is_not_mistaken_for_an_unknown_filter(self):
+        entries = parsing.parse_repositories(saved_page("repositories"), DAILY)
+
+        self.assertEqual(len(entries), 3)
+
+    def test_page_without_rows_or_blank_state_is_a_structure_error(self):
+        with self.assertRaisesRegex(TrendingError, "page structure may have changed") as raised:
+            parsing.parse_repositories(document("<h2>Unexpected response</h2>"), DAILY)
+        self.assertIn(f"{PROJECT_URL}/issues", str(raised.exception))
+
+
+class ParseDevelopersTests(unittest.TestCase):
+    """Tests for reading developers from a Trending developers page."""
+
+    def test_reads_login_display_name_and_popular_repository(self):
+        alice, bob, carol = parsing.parse_developers(saved_page("developers"))
+
+        self.assertEqual(alice.kind, "developer")
+        self.assertEqual(alice.identifier, "alice")
+        self.assertEqual(alice.url, "https://github.com/alice")
+        self.assertEqual(alice.description, "Alice A.")
+        self.assertEqual(alice.popular_repo, "alice/widget")
+        self.assertIsNone(alice.trending_range)
+
+        self.assertEqual(bob.identifier, "bob-b")
+        self.assertEqual(bob.description, "Bob B.")
+        self.assertIsNone(bob.popular_repo)
+
+        self.assertEqual(carol.identifier, "carol")
+        self.assertEqual(carol.description, "", "a heading that repeats the login is no name")
+        self.assertEqual(carol.popular_repo, "carol/garden")
+
+    def test_rows_without_a_profile_link_are_skipped(self):
+        rows = (
+            '<article class="Box-row"><h1 class="h3"><a href="/alice">Alice A.</a></h1></article>'
+            '<article class="Box-row"><h1 class="h3">No link</h1></article>'
+            '<article class="Box-row"><h1 class="h3"><a href="/orgs/acme/people">Acme</a></h1>'
+            "</article>"
+        )
+
+        developers = parsing.parse_developers(document(rows))
+
+        self.assertEqual([entry.identifier for entry in developers], ["alice"])
+
+    def test_page_without_developers_is_a_structure_error(self):
+        with self.assertRaisesRegex(TrendingError, "page structure may have changed") as raised:
+            parsing.parse_developers(document("<h2>Unexpected response</h2>"))
+        self.assertIn(f"{PROJECT_URL}/issues", str(raised.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()
