@@ -4,6 +4,7 @@ User-visible changes in each release of trending-new, newest first.
 
 ## Unreleased
 
+- [Peek](docs/icons/peek.svg), the magpie in the README, is available with a [light](docs/icons/peek-light.png), [dark](docs/icons/peek-dark.png), or [transparent](docs/icons/peek.png) background.
 - A terminal width of zero now falls back to 80 columns. Long developer logins wrap with their details below on very narrow screens.
 - If saving history fails after printing, a warning explains that the entries may appear again.
 - `--peek` no longer creates the history or upgrades it. An unsupported newer database format is reported before use.

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/icons/peek.svg" width="120" height="80" alt="Peek, a blue-winged magpie carrying a gold star">
+</p>
+
 # trending-new
 
 **GitHub Trending in your terminal, minus everything it has already shown you.**

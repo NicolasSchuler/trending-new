@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="40 280 720 480" width="720" height="480">
+  <title>Peek, a blue-winged magpie carrying a gold star</title>
+  <style>
+    .ink { stop-color: #10214c }
+    @media (prefers-color-scheme: dark) {
+      .ink { stop-color: #608be7 }
+      .blue { stop-color: #3168ff }
+    }
+  </style>
+  <defs>
+    <linearGradient id="top" y2=".35">
+      <stop stop-color="#05cbf9"/>
+      <stop offset=".3" stop-color="#05e0fc"/>
+      <stop offset="1" stop-color="#0095f3"/>
+    </linearGradient>
+    <linearGradient id="middle" y2="1">
+      <stop stop-color="#0050ae"/>
+      <stop offset=".48" stop-color="#059bf2"/>
+      <stop offset="1" stop-color="#0064db"/>
+    </linearGradient>
+    <linearGradient id="bottom" y2=".6">
+      <stop class="blue" stop-color="#001580"/>
+      <stop offset=".5" stop-color="#0036da"/>
+      <stop offset="1" stop-color="#0031cd"/>
+    </linearGradient>
+    <linearGradient id="sky" x2=".96" y2="0">
+      <stop stop-color="#00aaf4"/>
+      <stop offset=".44" stop-color="#0598ed"/>
+      <stop offset=".81" stop-color="#035acd"/>
+      <stop offset="1" class="ink"/>
+    </linearGradient>
+    <linearGradient id="azure" x2=".95" y2="0">
+      <stop stop-color="#0071e7"/>
+      <stop offset=".75" stop-color="#0247dc"/>
+      <stop offset="1" class="ink"/>
+    </linearGradient>
+    <linearGradient id="cobalt" gradientUnits="userSpaceOnUse" x1="330" y1="705" x2="400" y2="640">
+      <stop class="blue" stop-color="#012fca"/>
+      <stop offset="1" class="ink"/>
+    </linearGradient>
+  </defs>
+  <!-- Three tail feathers for the daily, weekly, and monthly lists. -->
+  <path fill="url(#sky)" d="M69 625 C129 536 273 666 422 577 L443 563 L437 575
+    C299 671 235 619 69 625Z"/>
+  <path fill="url(#azure)" d="M57 688 C101 586 281 728 437 575 L456 597 L395 632
+    C269 712 189 673 57 688Z"/>
+  <path fill="url(#cobalt)" d="M313 294 C341 392 441 405 475 492
+    C494 444 538 420 584 446 Q612 441 636 440
+    L599 464 Q585 474 584 509
+    C583 604 515 660 421 664 Q410 665 403 669
+    C254 764 160 732 60 746 C94 656 264 762 395 632 L437 575
+    L422 577 C344 584 286 536 276 492 L341 523
+    L325 443 Q296 366 305 312Z"/>
+  <path fill="#fdf3e4" d="M419 659 C468 625 480 598 503 560
+    C524 525 558 504 583 505 C587 578 530 637 419 659Z"/>
+  <circle fill="#fff6e8" cx="558" cy="460" r="7.5"/>
+  <!-- Layered flight feathers. -->
+  <path fill="url(#top)" d="M305 312 C315 438 447 405 475 551
+    L325 446 Q276 385 305 312Z"/>
+  <path fill="url(#middle)" d="M267 397 C339 493 431 440 475 551
+    L348 517 C293 498 259 444 267 397Z"/>
+  <path fill="url(#bottom)" d="M276 492 C382 531 424 492 475 551
+    C399 533 391 576 327 555 Q289 532 276 492Z"/>
+  <path fill="#ffb400" d="M655 344 L685 390 L742 385 L707 429 L727 481
+    L674 461 L627 499 L632 440 L585 411 L641 398Z"/>
+</svg>

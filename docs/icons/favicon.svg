@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 40 40">
+  <title>Peek the magpie</title>
+  <rect width="40" height="40" rx="9" fill="#f7faff"/>
+  <path fill="#009df9" d="M3 26C7 19 13 27 19 21C15 27 9 25 3 26Z"/>
+  <path fill="#0061e4" d="M3 31C6 24 12 30 19 23C15 30 8 29 3 31Z"/>
+  <path fill="#10214c" d="M4 35C7 29 12 33 18 23C14 23 11 22 9 20L12 18
+    Q7 13 10 5C11 10 17 11 19 16Q21 11 25 13L29 12L25 16
+    C25 22 22 27 17 28C13 32 10 34 4 35Z"/>
+  <path fill="#0030d1" d="M4 35C7 29 12 33 18 23Q17 26 14 29C11 32 8 34 4 35Z"/>
+  <path fill="#00d1f6" d="M9.5 6.5C10 13 17 12 19 21L12 18Q7 14 9.5 6.5Z"/>
+  <path fill="#0082f2" d="M6 12C10 16 16 14 19 21Q8 20 6 12Z"/>
+  <path fill="#0030d1" d="M7 17C12 19 15 16 19 21Q9 23 7 17Z"/>
+  <path fill="white" d="M17 27C20 24 20 18 24 18Q24 24 17 27Z"/>
+  <circle fill="white" cx="23" cy="15" r="1.25"/>
+  <path fill="#ffb400" d="M30 4L32.5 8L37 7.5L34 11L35.5 15.5L31 14L27 17L28 12L24 9.5L29 8Z"/>
+</svg>
