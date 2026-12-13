@@ -30,9 +30,16 @@ class ModelTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             replace(repository("a/b"), popular_repo="a/c")
         with self.assertRaises(ValueError):
-            replace(repository("a/b"), trending_range="yearly")
+            # Intentionally invalid literals to exercise runtime __post_init__ checks.
+            replace(
+                repository("a/b"),
+                trending_range="yearly",  # pyrefly: ignore[bad-argument-type] - runtime test
+            )
         with self.assertRaises(ValueError):
-            replace(repository("a/b"), kind="unrecognized")
+            replace(
+                repository("a/b"),
+                kind="unrecognized",  # pyrefly: ignore[bad-argument-type] - runtime test
+            )
         with self.assertRaises(ValueError):
             developer("alice", popular_repo="not-a-repository")
 
@@ -47,9 +54,10 @@ class ModelTests(unittest.TestCase):
     def test_page_rejects_unknown_kinds_and_lists(self):
         daily = Page("repository", "daily")
         with self.assertRaises(ValueError):
-            replace(daily, kind="unknown")
+            # Intentionally invalid literals to exercise runtime __post_init__ checks.
+            replace(daily, kind="unknown")  # pyrefly: ignore[bad-argument-type] - runtime test
         with self.assertRaises(ValueError):
-            replace(daily, time_range="yearly")
+            replace(daily, time_range="yearly")  # pyrefly: ignore[bad-argument-type] - runtime test
 
 
 if __name__ == "__main__":

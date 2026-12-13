@@ -24,7 +24,7 @@ jobs:
           version: latest-known
           require-checksums: true
       - name: Install the locked dependencies
-        run: uv sync --locked --no-dev
+        run: uv sync --locked
       - name: Check that the tag matches the version
         run: |
           shown="$(uv run --no-sync trending-new --version)"
@@ -33,7 +33,7 @@ jobs:
             echo "::error::Tag $GITHUB_REF_NAME needs __version__ in src/trending_new/__init__.py to be ${GITHUB_REF_NAME#v}, but --version prints: $shown"
             exit 1
           fi
-      - run: uv run --no-sync python -m unittest -v
+      - run: uv run --no-sync pytest -v
 
   build:
     needs: test

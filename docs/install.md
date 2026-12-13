@@ -1,0 +1,131 @@
+# Install trending-new
+
+**Install** · [Guide](guide.md) · [Automation](automation.md) · [Troubleshooting](troubleshooting.md) · [Reference](reference.md)
+
+- **[With uv](#with-uv)** you get the code on `main`, including the terminal layout in the [README](../README.md).
+- **[With a prebuilt binary](#prebuilt-binary)** you get the latest release for macOS or Linux. You don’t need Python.
+- **[From a checkout](../CONTRIBUTING.md#set-up)** you can run and change the source code.
+
+Already installed? See [upgrading, switching, and uninstalling](#upgrade-uninstall-and-start-over).
+
+## With uv
+
+You’ll need [uv](https://docs.astral.sh/uv/getting-started/installation/) and Git. The tool runs in its own environment. If you don’t have Python 3.11 or newer, [uv can download it](https://docs.astral.sh/uv/guides/install-python/).
+
+```bash
+uv tool install git+https://github.com/NicolasSchuler/trending-new
+```
+
+If uv reports that its tool directory is missing from your `PATH`, run `uv tool update-shell` and open a new terminal.
+
+Check the installation.
+
+```bash
+trending-new --help
+```
+
+If you see the list of commands, you’re ready for [your first run](guide.md#your-first-run).
+
+To pin a release, append `@` and its full tag from the [releases page](https://github.com/NicolasSchuler/trending-new/releases) to the installation URL. Release 0.1.0 predates uv tool installation.
+
+## Prebuilt binary
+
+The [latest release](https://github.com/NicolasSchuler/trending-new/releases/latest) may differ from `main`. Release 0.1.0 displays a table and supports `--help`. It predates `--version` and the separate command help screens. See the [0.1.0 usage examples](https://github.com/NicolasSchuler/trending-new/blob/v0.1.0/README.md) if you have that version.
+
+### Choose a download
+
+Run `uname -sm` to identify your machine.
+
+| System | Archive target |
+|---|---|
+| Mac with Apple silicon | `macos-arm64` |
+| Mac with an Intel processor | `macos-x86_64` |
+| Linux on 64-bit Intel or AMD | `linux-x86_64` |
+| Linux on 64-bit Arm | `linux-arm64` |
+
+The Linux builds use Ubuntu 22.04 with glibc 2.35. Older systems may need [uv](#with-uv). Use uv on musl systems such as Alpine. Windows is untested and has no prebuilt binary.
+
+### Download and check the archive
+
+Run these commands in **an empty folder** in Bash or zsh. They choose the archive for your machine and download the release checksums. Keep the same terminal open for the next steps.
+
+```bash
+os=$(uname -s | sed -e 's/Darwin/macos/' -e 's/Linux/linux/')
+arch=$(uname -m | sed 's/aarch64/arm64/')
+archive="trending-new-$os-$arch.tar.gz"
+release=https://github.com/NicolasSchuler/trending-new/releases/latest/download
+curl -fLO "$release/$archive"
+curl -fLO "$release/SHA256SUMS"
+```
+
+On **macOS**, use `shasum` to check the archive.
+
+```bash
+shasum -a 256 -c --ignore-missing SHA256SUMS
+```
+
+On **Linux**, use `sha256sum`.
+
+```bash
+sha256sum -c --ignore-missing SHA256SUMS
+```
+
+Continue only if you see your archive’s name followed by `OK`. If either download failed or the checksum doesn’t match, [check the download](troubleshooting.md#download-problems) before going further.
+
+### Install the executable
+
+These commands unpack only the executable and stop if a file or link already occupies its path. If you have another installation, [switch methods](#upgrade-uninstall-and-start-over) first.
+
+```bash
+bin="$HOME/.local/bin"
+if [ -e "$bin/trending-new" ] || [ -L "$bin/trending-new" ]; then
+  echo "Already installed at $bin/trending-new"
+else
+  mkdir -p "$bin" && tar -xzf "$archive" -C "$bin" trending-new
+fi
+```
+
+Check the installed command using its full path.
+
+```bash
+~/.local/bin/trending-new --help
+```
+
+The binary unpacks itself when it starts, so it can take a little longer to open than a uv installation. On macOS, the binaries have no Apple Developer ID signature or notarisation. If macOS blocks a download, see [opening the app on macOS](troubleshooting.md#macos-blocks-the-download).
+
+### Put ~/.local/bin on your PATH
+
+Run `command -v trending-new`. If it shows the path you just installed, try `trending-new daily --peek` to preview today’s list. See [your first run](guide.md#your-first-run) for what happens next.
+
+If the command prints nothing, add the folder to your shell’s search path.
+
+- In **zsh**, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc`.
+- In **Bash**, add the same line to `~/.bashrc`, or to `~/.bash_profile` for a macOS login shell.
+- In **fish**, run `fish_add_path ~/.local/bin`.
+
+Open a new terminal and try `trending-new --help` again.
+
+## Upgrade, uninstall, and start over
+
+**Upgrading or uninstalling keeps your history.** Check `command -v trending-new` before switching methods. A uv installation, a binary, and a link to a checkout can all use the same path.
+
+### Update or remove a uv installation
+
+- To update an installation following `main`, run `uv tool upgrade trending-new`.
+- A pinned installation stays on its tag. To switch tags, run the install command again with `--force` and the new tag.
+- To uninstall or switch to a binary, run `uv tool uninstall trending-new`.
+
+### With a binary or checkout
+
+- **Binary.** To upgrade, download and verify the new archive first. Move the old executable aside, install the new one, and check that it starts. To uninstall, remove only the executable you installed.
+- **Checkout.** To update, run `git pull` and `uv sync` in the checkout. To stop using the launcher, remove the link from `~/.local/bin`. Your working files stay in the checkout.
+
+### Start with an empty history
+
+To try a fresh history for a single command, use a temporary data folder.
+
+```bash
+XDG_DATA_HOME=$(mktemp -d) trending-new daily --peek
+```
+
+To start over permanently, close any running checks and move the [history folder](reference.md#files) to a backup location. You can restore it later. To revisit just one project, [forget that entry](guide.md#show-something-again) instead.

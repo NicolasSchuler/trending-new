@@ -21,7 +21,13 @@ dependencies = [
 trending-new = "trending_new.cli:main"
 
 [dependency-groups]
-dev = ["coverage>=7.17,<8", "pyright>=1.1.400", "ruff>=0.17"]
+dev = [
+    "coverage>=7.17,<8",
+    "markdown-it-py>=3",
+    "pyrefly>=1.5.3",
+    "pytest>=9.2.0",
+    "ruff>=0.17",
+]
 # Only needed to build the standalone executables: `uv sync --group build`.
 build = ["pyinstaller>=6,<7"]
 
@@ -36,11 +42,25 @@ branch = true
 source = ["src/trending_new"]
 patch = ["subprocess"]
 
-[tool.pyright]
-include = ["src", "tests", "docs"]
-pythonVersion = "3.11"
-venvPath = "."
-venv = ".venv"
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.pyrefly]
+project-includes = ["src", "tests", "docs"]
+search-path = ["src", "."]
+python-version = "3.11.0"
+preset = "strict"
+infer-with-first-use = false
+
+[[tool.pyrefly.sub-config]]
+matches = "tests/**"
+[tool.pyrefly.sub-config.errors]
+# Test methods and unittest helpers omit annotations and @override decorators.
+implicit-any-parameter = "ignore"
+implicit-any-empty-container = "ignore"
+implicit-any-lambda = "ignore"
+implicit-any-type-argument = "ignore"
+missing-override-decorator = "ignore"
 
 [tool.ruff]
 line-length = 100
@@ -52,12 +72,14 @@ extend-include = ["trending-new"]
 [tool.ruff.lint]
 select = [
     "A",    # names that shadow builtins
+    "ANN",  # type annotations, including avoiding unjustified Any
     "ARG",  # unused arguments
     "B",    # likely bugs
     "BLE",  # blanket `except`
     "C4",   # comprehensions
     "C90",  # function complexity
     "D",    # docstrings, in the Google convention
+    "DTZ",  # timezone-aware datetimes
     "E",    # style errors, including over-long lines
     "F",    # undefined and unused names
     "FBT",  # boolean arguments passed by position
@@ -70,6 +92,8 @@ select = [
     "RUF",  # ruff's own checks
     "S",    # security
     "SIM",  # simplifications
+    "SLF",  # private member access across boundaries
+    "TC",   # type-checking-only import hygiene
     "TRY",  # exception handling
     "UP",   # outdated syntax
     "W",    # whitespace
@@ -86,6 +110,6 @@ convention = "google"
 # Test methods are documented by their names; only helpers, fixtures, classes, and the
 # modules themselves need docstrings. Tests compare against literal values, start the tool
 # as a subprocess, and replace functions with stubs that ignore some of their arguments.
-"tests/*" = ["ARG", "D102", "PLR2004", "S603"]
+"tests/*" = ["ANN", "ARG", "D102", "PLR2004", "S603", "SLF"]
 # The launcher must run on Python versions older than the package supports.
-"trending-new" = ["UP"]
+"trending-new" = ["ANN", "UP"]

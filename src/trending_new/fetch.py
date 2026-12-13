@@ -35,7 +35,7 @@ def page_request(page: Page) -> tuple[str, dict[str, str]]:
         url += "/developers"
     elif page.language:
         url += "/" + quote(page.language, safe="")
-    params = {"since": page.time_range}
+    params: dict[str, str] = {"since": page.time_range}
     if page.spoken_language:
         params["spoken_language_code"] = page.spoken_language
     return url, params

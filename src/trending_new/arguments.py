@@ -175,6 +175,9 @@ are the values recorded when an entry was first shown, not current ones.""",
 Remove entries from the history so that they are shown again when they next trend.""",
 }
 
+_GUIDE_REF = "main"
+"""Use the published guide during development and f"v{__version__}" for a dated release."""
+
 _EPILOGS: dict[CommandGroup, str] = {
     "fetch": f"""\
 examples:
@@ -190,7 +193,7 @@ environment:
   XDG_DATA_HOME         base directory for the history (default: ~/.local/share)
 
 documentation and bug reports:
-  {PROJECT_URL}/blob/v{__version__}/docs/guide.md
+  {PROJECT_URL}/blob/{_GUIDE_REF}/docs/guide.md
   {PROJECT_URL}/issues""",
     "history": f"""\
 examples:

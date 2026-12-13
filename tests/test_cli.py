@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -13,6 +14,7 @@ from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from io import StringIO
+from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
 from tests.support import StateTestCase, developer, repository
@@ -727,7 +729,6 @@ class UsageTests(CliTestCase):
         self.assertEqual(self.run_cli("weekly", "--help").stdout, overview)
         for expected in ("trending-new history [options]", "commands:", "--peek", "NO_COLOR"):
             self.assertIn(expected, overview)
-        self.assertIn(f"{PROJECT_URL}/blob/v{__version__}/docs/guide.md", overview)
         self.assertIn(f"{PROJECT_URL}/issues", overview)
         self.assertNotIn("--limit", overview)
         self.assertIn("usage: trending-new history", history)
@@ -737,6 +738,16 @@ class UsageTests(CliTestCase):
         self.assertIn("usage: trending-new forget", forget)
         self.assertIn("IDENTIFIER", forget)
         self.assertNotIn("--json", forget)
+
+    def test_help_links_to_the_guide_for_this_release_or_main_during_development(self):
+        changelog = Path(__file__).resolve().parents[1] / "CHANGELOG.md"
+        released = re.search(
+            rf"^## {re.escape(__version__)} - \d{{4}}-\d{{2}}-\d{{2}}$",
+            changelog.read_text(encoding="utf-8"),
+            re.MULTILINE,
+        )
+        ref = f"v{__version__}" if released else "main"
+        self.assertIn(f"{PROJECT_URL}/blob/{ref}/docs/guide.md", self.run_cli("--help").stdout)
 
 
 class FailureTests(CliTestCase):

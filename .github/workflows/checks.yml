@@ -28,22 +28,23 @@ jobs:
         run: uv sync --locked --python "${{ matrix.python }}"
       - name: Test the locked dependencies
         if: matrix.python != '3.11'
-        run: uv run --no-sync python -m unittest -v
+        run: uv run --no-sync pytest -v
       - name: Test the locked dependencies and report branch coverage
         if: matrix.python == '3.11'
         run: |
-          uv run --no-sync coverage run -m unittest -v
+          uv run --no-sync coverage run -m pytest -v
           uv run --no-sync coverage report --show-missing
       - name: Check code quality
         if: matrix.python == '3.11'
         run: |
           uv run --no-sync ruff check
           uv run --no-sync ruff format --check
-          uv run --no-sync pyright
+          uv run --no-sync pyrefly check
       - name: Test the lowest available direct dependencies
         if: matrix.python == '3.11'
         run: |
           uv venv --python 3.11 "$RUNNER_TEMP/minimum"
           python="$RUNNER_TEMP/minimum/bin/python"
           uv pip install --python "$python" --resolution lowest-direct -r pyproject.toml
-          PYTHONPATH=src "$python" -m unittest -v
+          uv pip install --python "$python" pytest "markdown-it-py>=3"
+          PYTHONPATH=src "$python" -m pytest -v

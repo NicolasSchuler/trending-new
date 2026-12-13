@@ -5,6 +5,9 @@ User-visible changes in each release of trending-new, newest first.
 ## Unreleased
 
 - [Peek](docs/icons/peek.svg), the magpie in the README, is available with a [light](docs/icons/peek-light.png), [dark](docs/icons/peek-dark.png), or [transparent](docs/icons/peek.png) background.
+- The README now starts with a preview that leaves entries unseen. Separate pages cover [installation](docs/install.md), [everyday use](docs/guide.md), [automation](docs/automation.md), and [troubleshooting](docs/troubleshooting.md). The [reference](docs/reference.md) groups JSON fields by entry type.
+- A short [guide for LLMs](llms.txt) explains the commands, their effects on history, and how to interpret the results. [llm.txt](llm.txt) points to the same guide.
+- Development builds link from `--help` to the guide on `main` while the release tag is unavailable.
 - A terminal width of zero now falls back to 80 columns. Long developer logins wrap with their details below on very narrow screens.
 - If saving history fails after printing, a warning explains that the entries may appear again.
 - `--peek` no longer creates the history or upgrades it. An unsupported newer database format is reported before use.
