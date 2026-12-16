@@ -181,7 +181,7 @@ are the values recorded when an entry was first shown, not current ones.""",
 Remove entries from the history so that they are shown again when they next trend.""",
 }
 
-_GUIDE_REF = "main"
+_GUIDE_REF = f"v{__version__}"
 """Use the published guide during development and f"v{__version__}" for a dated release."""
 
 _EPILOGS: dict[CommandGroup, str] = {
