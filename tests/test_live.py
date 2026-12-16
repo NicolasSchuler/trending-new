@@ -1,4 +1,4 @@
-"""Smoke tests against the live github.com/trending pages.
+"""Smoke tests against the live GitHub Trending and Best GitHub Repos pages.
 
 They need network access and run only when `TRENDING_NEW_LIVE=1` is set. Each run uses
 `--peek` and a temporary `XDG_DATA_HOME`, so no state is recorded.
@@ -13,13 +13,14 @@ import unittest
 
 
 @unittest.skipUnless(
-    os.environ.get("TRENDING_NEW_LIVE") == "1", "set TRENDING_NEW_LIVE=1 to query GitHub"
+    os.environ.get("TRENDING_NEW_LIVE") == "1",
+    "set TRENDING_NEW_LIVE=1 to query live upstream pages",
 )
 class LiveSmokeTests(unittest.TestCase):
-    """Tests that the page parsers still match what GitHub serves."""
+    """Tests that the page parsers still match what the upstream sites serve."""
 
     def run_tool(self, *arguments: str) -> subprocess.CompletedProcess[str]:
-        """Run the tool against GitHub with `--json --peek` and temporary state."""
+        """Run the tool against live sources with `--json --peek` and temporary state."""
         with tempfile.TemporaryDirectory() as data_home:
             environment = os.environ.copy()
             environment["XDG_DATA_HOME"] = data_home
@@ -41,7 +42,7 @@ class LiveSmokeTests(unittest.TestCase):
         return records
 
     def test_repositories_parse(self):
-        records = self.records("daily")
+        records = self.records("daily", "--source", "github")
 
         for record in records:
             self.assertEqual(record["kind"], "repository")
@@ -54,6 +55,27 @@ class LiveSmokeTests(unittest.TestCase):
         self.assertTrue(colors)
         for color in colors:
             self.assertRegex(color, r"^#[0-9a-f]{6}$")
+
+    def test_bestgithubrepos_repositories_and_developers_parse(self):
+        repositories = self.records("daily", "--source", "bestgithubrepos")
+        for record in repositories:
+            self.assertEqual(record["kind"], "repository")
+            self.assertEqual(record["identifier"].count("/"), 1)
+            self.assertTrue(record["url"].startswith("https://github.com/"))
+            self.assertIsInstance(record["stars"], int)
+            self.assertEqual(record["trending_range"], "daily")
+        self.assertTrue(any(record["gained_stars"] is not None for record in repositories))
+
+        developers = self.records("weekly", "--developers", "--source", "bestgithubrepos")
+        for record in developers:
+            self.assertEqual(record["kind"], "developer")
+            self.assertNotIn("/", record["identifier"])
+        self.assertTrue(any(record["popular_repo"] for record in developers))
+
+    def test_combined_default_sources_deduplicate(self):
+        records = self.records("daily")
+        keys = [record["identifier"].lower() for record in records]
+        self.assertEqual(len(keys), len(set(keys)))
 
     def test_developers_parse(self):
         records = self.records("daily", "--developers")
@@ -70,7 +92,7 @@ class LiveSmokeTests(unittest.TestCase):
             self.assertNotEqual(record["description"].casefold(), record["identifier"].casefold())
 
     def test_known_language_is_accepted_whatever_its_spelling(self):
-        for language in ("python", "Jupyter Notebook", "c++", "cpp", "cobol"):
+        for language in ("python", "Jupyter Notebook", "c++", "cpp", "bash", "cobol"):
             with self.subTest(language=language):
                 result = self.run_tool("daily", "--language", language)
                 self.assertEqual(result.returncode, 0, result.stderr)

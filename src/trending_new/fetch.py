@@ -1,4 +1,4 @@
-"""HTTP requests, retries, and scheduling for GitHub Trending pages."""
+"""HTTP requests, retries, and scheduling for GitHub Trending and Best GitHub Repos pages."""
 
 import queue
 import threading
@@ -11,9 +11,10 @@ import requests
 
 from trending_new import __version__, parsing
 from trending_new.errors import TrendingError
-from trending_new.models import Entry, Page, Retry
+from trending_new.models import Entry, Page, Retry, Source, normalize_language
 
 TRENDING_URL = "https://github.com/trending"
+BEST_GITHUB_REPOS_URL = "https://bestgithubrepositories.com"
 USER_AGENT = f"trending-new/{__version__}"
 CONNECT_TIMEOUT_SECONDS = 5
 READ_TIMEOUT_SECONDS = 20
@@ -24,12 +25,20 @@ MAX_PARALLEL_FETCHES = 4
 
 _HTTP_TOO_MANY_REQUESTS = 429
 _HTTP_SERVER_ERRORS = 500
+_BGR_PERIODS = {"daily": "day", "weekly": "week", "monthly": "month"}
+_BGR_LANGUAGE_QUERIES = {
+    "bash": "Shell",
+    "cpp": "C++",
+    "csharp": "C#",
+    "fsharp": "F#",
+    "jupyter-notebook": "Jupyter Notebook",
+}
 
 RetryCallback = Callable[[Retry], None]
 
 
-def page_request(page: Page) -> tuple[str, dict[str, str]]:
-    """Return the URL and query parameters that fetch `page`."""
+def _github_request(page: Page) -> tuple[str, dict[str, str]]:
+    """Return the GitHub Trending URL and query parameters for `page`."""
     url = TRENDING_URL
     if page.kind == "developer":
         url += "/developers"
@@ -39,6 +48,47 @@ def page_request(page: Page) -> tuple[str, dict[str, str]]:
     if page.spoken_language:
         params["spoken_language_code"] = page.spoken_language
     return url, params
+
+
+def _bgr_trending_request(page: Page) -> tuple[str, dict[str, str]]:
+    """Return the Best GitHub Repos trending URL and query parameters for `page`."""
+    if page.kind == "developer":
+        suffix = (
+            "/trending/developers/month" if page.time_range == "monthly" else "/trending/developers"
+        )
+        return f"{BEST_GITHUB_REPOS_URL}{suffix}", {}
+    paths = {
+        "daily": "/trending/today",
+        "weekly": "/trending",
+        "monthly": "/trending/month",
+    }
+    return f"{BEST_GITHUB_REPOS_URL}{paths[page.time_range]}", {}
+
+
+def _bgr_picks_request(page: Page) -> tuple[str, dict[str, str]]:
+    """Return the Best GitHub Repos curated picks URL and query parameters for `page`."""
+    params: dict[str, str] = {"period": _BGR_PERIODS[page.time_range]}
+    if page.language:
+        normalized = normalize_language(page.language) or ""
+        params["language"] = _BGR_LANGUAGE_QUERIES.get(normalized, page.language)
+    return f"{BEST_GITHUB_REPOS_URL}/search", params
+
+
+_REQUEST_BUILDERS: dict[Source, Callable[[Page], tuple[str, dict[str, str]]]] = {
+    "github": _github_request,
+    "bestgithubrepos-trending": _bgr_trending_request,
+    "bestgithubrepos-picks": _bgr_picks_request,
+}
+_SOURCE_LABELS: dict[Source, tuple[str, str]] = {
+    "github": ("GitHub Trending", "GitHub"),
+    "bestgithubrepos-trending": ("Best GitHub Repos", "Best GitHub Repos"),
+    "bestgithubrepos-picks": ("Best GitHub Repos", "Best GitHub Repos"),
+}
+
+
+def page_request(page: Page) -> tuple[str, dict[str, str]]:
+    """Return the URL and query parameters that fetch `page`."""
+    return _REQUEST_BUILDERS[page.source](page)
 
 
 def retry_delay(attempt: int, response: requests.Response | None) -> float:
@@ -67,10 +117,10 @@ def retry_delay(attempt: int, response: requests.Response | None) -> float:
     return min(delay, MAX_RETRY_DELAY_SECONDS)
 
 
-def failure_reason(error: requests.RequestException) -> str:
+def failure_reason(error: requests.RequestException, *, host: str = "GitHub") -> str:
     """Describe a failed request in a few words, naming the exception type for diagnosis."""
     if error.response is not None:
-        return f"GitHub answered HTTP {error.response.status_code}"
+        return f"{host} answered HTTP {error.response.status_code}"
     if isinstance(error, requests.exceptions.ProxyError):
         summary = "the proxy could not be reached"
     elif isinstance(error, requests.exceptions.SSLError):
@@ -117,6 +167,7 @@ def _fetch_html(
             fails.
     """
     url, params = page_request(page)
+    source_name, host_name = _SOURCE_LABELS[page.source]
     attempt = 0
     while True:
         attempt += 1
@@ -129,11 +180,11 @@ def _fetch_html(
             )
             response.raise_for_status()
         except requests.RequestException as error:
-            reason = failure_reason(error)
+            reason = failure_reason(error, host=host_name)
             if not _is_transient(error) or attempt == FETCH_ATTEMPTS:
                 hint = "" if error.response is not None else " Check your network connection."
                 raise TrendingError(
-                    f"Could not fetch GitHub Trending ({page.label}): {reason}.{hint}"
+                    f"Could not fetch {source_name} ({page.label}): {reason}.{hint}"
                 ) from error
             delay = retry_delay(attempt, error.response)
             if on_retry is not None:
@@ -142,7 +193,7 @@ def _fetch_html(
         except OSError as error:
             # Requests can raise a plain OSError for an unreadable CA bundle.
             raise TrendingError(
-                f"Could not fetch GitHub Trending ({page.label}). "
+                f"Could not fetch {source_name} ({page.label}). "
                 "Check your network settings and certificate bundle (REQUESTS_CA_BUNDLE)."
             ) from error
         else:

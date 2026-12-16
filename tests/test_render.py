@@ -308,6 +308,24 @@ class FetchedViewTests(unittest.TestCase):
                 "GitHub Trending Developers · Weekly",
                 "2 new developers",
             ),
+            (
+                Page("repository", "daily", "python", source="bestgithubrepos-trending"),
+                [repository("a/b")],
+                "Best GitHub Repos · Trending · Daily · python",
+                "1 new repository · ★ total stars · ↑ gained today",
+            ),
+            (
+                Page("developer", "weekly", source="bestgithubrepos-trending"),
+                [developer("alice")],
+                "Best GitHub Repos Developers · Weekly",
+                "1 new developer",
+            ),
+            (
+                Page("repository", "weekly", source="bestgithubrepos-picks"),
+                [repository("a/b", gained_stars=None, language_color=None)],
+                "Best GitHub Repos · Picks · Weekly · all languages",
+                "1 new repository · ★ total stars",
+            ),
         )
         for page, entries, title, subtitle in cases:
             with self.subTest(page=page):
@@ -541,6 +559,16 @@ class NothingNewTests(unittest.TestCase):
         self.assertEqual(
             self.line(pages, 0, self.NOW, width=60),
             "Nothing trending · no repositories for these filters",
+        )
+        bgr = [Page("repository", "daily", "cobol", source="bestgithubrepos-picks")]
+        self.assertEqual(
+            self.line(bgr, 0, self.NOW),
+            "Nothing trending · Best GitHub Repos lists no repositories for these filters "
+            "right now",
+        )
+        self.assertEqual(
+            self.line([*pages, *bgr], 0, self.NOW),
+            "Nothing trending · no repositories listed for these filters right now",
         )
 
 

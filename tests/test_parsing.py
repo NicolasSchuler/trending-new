@@ -285,5 +285,210 @@ class ParseDevelopersTests(unittest.TestCase):
         self.assertIn(f"{PROJECT_URL}/issues", str(raised.exception))
 
 
+class ParseBestGitHubReposTrendingTests(unittest.TestCase):
+    """Tests for reading Best GitHub Repos trending pages."""
+
+    PAGE = Page("repository", "daily", source="bestgithubrepos-trending")
+
+    def test_reads_every_field_of_a_saved_trending_page(self):
+        first, second, third = parsing.parse_bestgithubrepos_trending_repositories(
+            saved_page("bestgithubrepos_trending"), self.PAGE
+        )
+
+        self.assertEqual(first.identifier, "acme/rocket-engine")
+        self.assertEqual(first.url, "https://github.com/acme/rocket-engine")
+        self.assertEqual(
+            first.description,
+            "A fast engine for rockets & other things: one-click install for every platform.",
+        )
+        self.assertEqual(first.language, "C++")
+        self.assertEqual(first.language_color, "#f34b7d")
+        self.assertEqual(first.stars, 187_200)
+        self.assertEqual(first.gained_stars, 3_100)
+        self.assertEqual(first.trending_range, "daily")
+
+        self.assertEqual(second.identifier, "beta-org/handbook")
+        self.assertIsNone(second.language)
+        self.assertIsNone(second.language_color)
+        self.assertEqual(second.stars, 890)
+        self.assertEqual(second.gained_stars, 42)
+
+        self.assertEqual(third.identifier, "gamma/notes.v2_draft")
+        self.assertEqual(third.description, "")
+        self.assertEqual(third.language, "Jupyter Notebook")
+        self.assertEqual(third.language_color, "#da5b0b")
+        self.assertEqual(third.stars, 1_200_000)
+        self.assertEqual(third.gained_stars, 12_500)
+
+    def test_language_filter_matches_aliases_client_side_and_allows_empty_matches(self):
+        saved = saved_page("bestgithubrepos_trending")
+        for requested, expected in (
+            ("cpp", ["acme/rocket-engine"]),
+            ("c++", ["acme/rocket-engine"]),
+            ("jupyter-notebook", ["gamma/notes.v2_draft"]),
+            ("Jupyter Notebook", ["gamma/notes.v2_draft"]),
+            ("cobol", []),
+        ):
+            with self.subTest(requested=requested):
+                page = Page("repository", "daily", requested, source="bestgithubrepos-trending")
+                entries = parsing.parse_bestgithubrepos_trending_repositories(saved, page)
+                self.assertEqual([entry.identifier for entry in entries], expected)
+
+    def test_compact_counts_and_disallowed_hosts_are_handled_safely(self):
+        rows = (
+            '<li class="trendrow">'
+            '<a class="row__name" href="https://evil.example/a/b">a/b</a>'
+            "</li>"
+            '<li class="trendrow">'
+            '<a class="row__name" href="javascript:evil/repo">js</a>'
+            "</li>"
+            '<li class="trendrow">'
+            '<a class="row__name" href="https:///evil/repo">no-host</a>'
+            "</li>"
+            '<li class="trendrow">'
+            '<a class="row__name" href="https://[broken">bad</a>'
+            "</li>"
+            '<li class="trendrow">'
+            '<a class="row__name" href="https://bestgithubrepositories.com/acme/big">big</a>'
+            '<p class="toprow__desc">Clears\x1b[2J screen</p>'
+            '<strong class="gain">+1.5b</strong>'
+            f'<span class="trendrow__total">{"9" * 5000}k</span>'
+            "</li>"
+        )
+        [entry] = parsing.parse_bestgithubrepos_trending_repositories(document(rows), self.PAGE)
+        self.assertEqual(entry.identifier, "acme/big")
+        self.assertEqual(entry.description, "Clears[2J screen")
+        self.assertEqual(entry.gained_stars, 1_500_000_000)
+        self.assertIsNone(entry.stars)
+
+    def test_page_without_rows_is_a_structure_error(self):
+        with self.assertRaisesRegex(TrendingError, "Best GitHub Repos returned no repositories"):
+            parsing.parse_bestgithubrepos_trending_repositories(document("<p>empty</p>"), self.PAGE)
+
+
+class ParseBestGitHubReposDevelopersTests(unittest.TestCase):
+    """Tests for reading Best GitHub Repos trending developers pages."""
+
+    def test_reads_login_display_name_and_popular_repository(self):
+        alice, bob, carol = parsing.parse_bestgithubrepos_developers(
+            saved_page("bestgithubrepos_developers")
+        )
+
+        self.assertEqual(
+            (alice.identifier, alice.description, alice.popular_repo),
+            ("alice", "Alice A.", "alice/widget"),
+        )
+        self.assertEqual(
+            (bob.identifier, bob.description, bob.popular_repo), ("bob-b", "Bob B.", None)
+        )
+        self.assertEqual(
+            (carol.identifier, carol.description, carol.popular_repo), ("carol", "", "carol/garden")
+        )
+
+    def test_skips_invalid_developer_rows_and_reports_empty_structure(self):
+        rows = (
+            '<li class="devtrendrow"><a class="row__name" href="/other/alice">Alice</a></li>'
+            '<li class="devtrendrow">'
+            '<a class="row__name" href="/developers/a/b">Bad</a></li>'
+            '<li class="devtrendrow">'
+            '<a class="row__name" href="/developers/alice">Alice A.'
+            '<span class="row__owner">@alice</span></a>'
+            '<p class="toprow__desc"><a href="/not-a-repo">bad</a></p></li>'
+        )
+        [entry] = parsing.parse_bestgithubrepos_developers(document(rows))
+        self.assertEqual(
+            (entry.identifier, entry.description, entry.popular_repo), ("alice", "Alice A.", None)
+        )
+
+        with self.assertRaisesRegex(TrendingError, "Best GitHub Repos returned no developers"):
+            parsing.parse_bestgithubrepos_developers(document("<p>empty</p>"))
+
+
+class ParseBestGitHubReposPicksTests(unittest.TestCase):
+    """Tests for reading Best GitHub Repos curated picks pages."""
+
+    PAGE = Page("repository", "daily", source="bestgithubrepos-picks")
+
+    def test_reads_every_field_of_a_saved_picks_page(self):
+        first, second, third = parsing.parse_bestgithubrepos_picks(
+            saved_page("bestgithubrepos_picks"), self.PAGE
+        )
+
+        self.assertEqual(first.identifier, "acme/rocket-engine")
+        self.assertEqual(first.language, "C++")
+        self.assertIsNone(first.language_color)
+        self.assertEqual(first.stars, 50_600)
+        self.assertIsNone(first.gained_stars)
+        self.assertEqual(first.trending_range, "daily")
+
+        self.assertEqual(second.identifier, "beta-org/handbook")
+        self.assertIsNone(second.language)
+        self.assertEqual(second.stars, 950)
+
+        self.assertEqual(third.identifier, "gamma/notes.v2_draft")
+        self.assertEqual(third.description, "")
+        self.assertEqual(third.language, "Jupyter Notebook")
+        self.assertEqual(third.stars, 1_200_000)
+
+    def test_empty_filter_page_returns_empty_list_and_unexpected_page_raises(self):
+        empty = document('<div class="empty">Nothing matches these filters</div>')
+        self.assertEqual(parsing.parse_bestgithubrepos_picks(empty, self.PAGE), [])
+
+        mixed = document(
+            '<li class="row"><a class="row__name" href="/not-a-repo">bad</a></li>'
+            '<li class="row"><a class="row__name" href="https://bestgithubrepositories.com/a/b">b</a></li>'
+        )
+        self.assertEqual(
+            [entry.identifier for entry in parsing.parse_bestgithubrepos_picks(mixed, self.PAGE)],
+            ["a/b"],
+        )
+
+        with self.assertRaisesRegex(TrendingError, "Best GitHub Repos returned no repositories"):
+            parsing.parse_bestgithubrepos_picks(document("<h2>Unexpected</h2>"), self.PAGE)
+
+    def test_language_filter_is_verified_on_populated_picks_pages(self):
+        matching = document(
+            '<li class="row">'
+            '<a class="row__name" href="https://bestgithubrepositories.com/acme/rocket">r</a>'
+            '<div class="row__meta"><span class="meta">C++</span></div>'
+            "</li>"
+        )
+        cpp_page = Page("repository", "daily", "cpp", source="bestgithubrepos-picks")
+        self.assertEqual(
+            [entry.identifier for entry in parsing.parse_bestgithubrepos_picks(matching, cpp_page)],
+            ["acme/rocket"],
+        )
+
+        rust_page = Page("repository", "daily", "rust", source="bestgithubrepos-picks")
+        with self.assertRaisesRegex(
+            TrendingError, 'Could not verify the language "rust" on Best GitHub Repos'
+        ):
+            parsing.parse_bestgithubrepos_picks(matching, rust_page)
+
+    def test_parse_page_dispatches_all_sources(self):
+        trending_html = str(saved_page("bestgithubrepos_trending"))
+        developers_html = str(saved_page("bestgithubrepos_developers"))
+        picks_html = str(saved_page("bestgithubrepos_picks"))
+
+        self.assertEqual(
+            parsing.parse_page(
+                trending_html, Page("repository", "weekly", source="bestgithubrepos-trending")
+            )[0].identifier,
+            "acme/rocket-engine",
+        )
+        self.assertEqual(
+            parsing.parse_page(
+                developers_html, Page("developer", "weekly", source="bestgithubrepos-trending")
+            )[0].identifier,
+            "alice",
+        )
+        self.assertEqual(
+            parsing.parse_page(
+                picks_html, Page("repository", "monthly", source="bestgithubrepos-picks")
+            )[0].identifier,
+            "acme/rocket-engine",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

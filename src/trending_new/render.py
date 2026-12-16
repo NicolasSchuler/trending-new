@@ -2,7 +2,7 @@
 
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from itertools import groupby
@@ -22,7 +22,7 @@ from trending_new.formatting import (
     display_name,
     format_count,
 )
-from trending_new.models import Entry, Kind, Page, github_url
+from trending_new.models import Entry, Kind, Page, Source, github_url
 
 MAX_WIDTH = 100
 """Widest the output gets, so names and their metrics stay close on wide terminals."""
@@ -328,11 +328,54 @@ def _heading(title: str, subtitle: str, short_subtitle: str) -> list[RenderableT
     return [Text(title, style="bold"), subtitles, Text()]
 
 
+def _github_heading(page: Page, count: str) -> tuple[str, str, str]:
+    """Build title, subtitle, and short subtitle for a GitHub Trending section."""
+    if page.kind == "developer":
+        return f"GitHub Trending Developers · {page.time_range.title()}", count, count
+    title = f"GitHub Trending · {page.time_range.title()} · {page.language or 'all languages'}"
+    if page.spoken_language:
+        title += f" · spoken language {page.spoken_language}"
+    period = RANGE_PERIODS[page.time_range]
+    subtitle = f"{count} · {STARS_GLYPH} total stars · {GAIN_GLYPH} gained {period}"
+    short_subtitle = f"{count} · {STARS_GLYPH} total · {GAIN_GLYPH} {period}"
+    return title, subtitle, short_subtitle
+
+
+def _bgr_trending_heading(page: Page, count: str) -> tuple[str, str, str]:
+    """Build title, subtitle, and short subtitle for a Best GitHub Repos trending section."""
+    if page.kind == "developer":
+        return f"Best GitHub Repos Developers · {page.time_range.title()}", count, count
+    title = (
+        f"Best GitHub Repos · Trending · {page.time_range.title()} · "
+        f"{page.language or 'all languages'}"
+    )
+    period = RANGE_PERIODS[page.time_range]
+    subtitle = f"{count} · {STARS_GLYPH} total stars · {GAIN_GLYPH} gained {period}"
+    short_subtitle = f"{count} · {STARS_GLYPH} total · {GAIN_GLYPH} {period}"
+    return title, subtitle, short_subtitle
+
+
+def _bgr_picks_heading(page: Page, count: str) -> tuple[str, str, str]:
+    """Build title, subtitle, and short subtitle for a Best GitHub Repos picks section."""
+    title = (
+        f"Best GitHub Repos · Picks · {page.time_range.title()} · "
+        f"{page.language or 'all languages'}"
+    )
+    return title, f"{count} · {STARS_GLYPH} total stars", f"{count} · {STARS_GLYPH} total"
+
+
+_SECTION_HEADINGS: dict[Source, Callable[[Page, str], tuple[str, str, str]]] = {
+    "github": _github_heading,
+    "bestgithubrepos-trending": _bgr_trending_heading,
+    "bestgithubrepos-picks": _bgr_picks_heading,
+}
+
+
 def fetched_view(batches: Sequence[tuple[Page, Sequence[Entry]]]) -> RenderableType:
     """Build the output of a fetch: one headed section per page that has new entries.
 
-    Each section names its range and filters, counts its entries, and explains the star
-    glyphs for that range, so the gains carry no range of their own. The explanation is
+    Each section names its source, range, and filters, counts its entries, and explains the
+    star glyphs for that range, so the gains carry no range of their own. The explanation is
     shortened when it would not fit on one line.
 
     Args:
@@ -350,17 +393,7 @@ def fetched_view(batches: Sequence[tuple[Page, Sequence[Entry]]]) -> RenderableT
         if sections:
             sections.append(Text())
         count = f"{len(entries)} new {kind_noun(page.kind, len(entries))}"
-        if page.kind == "developer":
-            title = f"GitHub Trending Developers · {page.time_range.title()}"
-            subtitle = short_subtitle = count
-        else:
-            title = f"GitHub Trending · {page.time_range.title()} · "
-            title += page.language or "all languages"
-            if page.spoken_language:
-                title += f" · spoken language {page.spoken_language}"
-            period = RANGE_PERIODS[page.time_range]
-            subtitle = f"{count} · {STARS_GLYPH} total stars · {GAIN_GLYPH} gained {period}"
-            short_subtitle = f"{count} · {STARS_GLYPH} total · {GAIN_GLYPH} {period}"
+        title, subtitle, short_subtitle = _SECTION_HEADINGS[page.source](page, count)
         sections.extend(_heading(title, subtitle, short_subtitle))
         sections.append(_listing(entries, columns))
     return Constrain(Group(*sections), MAX_WIDTH)
@@ -423,20 +456,26 @@ def nothing_new_line(
 
     Returns:
         A line saying what was checked and how long ago something new last appeared, or that
-        GitHub lists nothing for the filters when `checked` is zero. It leaves out the lists
-        and filters, and then the count, when it would not fit on one line otherwise.
+        the checked sources list nothing for the filters when `checked` is zero. It leaves out
+        the lists and filters, and then the count, when it would not fit on one line otherwise.
     """
     kind = pages[0].kind
     if not checked:
         nouns = kind_noun(kind, 2)
-        full = [f"GitHub lists no {nouns} for these filters right now"]
+        sources = {page.source for page in pages}
+        if sources <= {"github"}:
+            detail = f"GitHub lists no {nouns} for these filters right now"
+        elif "github" not in sources:
+            detail = f"Best GitHub Repos lists no {nouns} for these filters right now"
+        else:
+            detail = f"no {nouns} listed for these filters right now"
         return _FirstThatFits(
-            _status_line("Nothing trending", full),
+            _status_line("Nothing trending", [detail]),
             _status_line("Nothing trending", [f"no {nouns} for these filters"]),
         )
     counted = f"{checked} {kind_noun(kind, checked)} checked"
-    ranges = list(dict.fromkeys(page.time_range for page in pages))
-    scope = [counted + (f" across {len(ranges)} lists" if len(ranges) > 1 else "")]
+    lists = list(dict.fromkeys((page.source, page.time_range) for page in pages))
+    scope = [counted + (f" across {len(lists)} lists" if len(lists) > 1 else "")]
     languages = list(dict.fromkeys(page.language for page in pages if page.language))
     if languages:
         scope.append(", ".join(languages))

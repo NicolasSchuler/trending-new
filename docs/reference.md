@@ -10,7 +10,7 @@ This page describes the code on this branch. For a released version, follow the 
 
 Use the help for your installed version.
 
-- `trending-new --help` lists the commands and options for checking GitHub Trending.
+- `trending-new --help` lists the commands and options for checking trending lists.
 - `trending-new history --help` covers searches and saved entries.
 - `trending-new forget --help` covers removing entries from history.
 
@@ -20,7 +20,7 @@ The command word can come before or after options. For example, `trending-new --
 
 The following give a usage error (status 2) before a fetch.
 
-- Combining `--json` with `--open`, or a language filter with `--developers`.
+- Combining `--json` with `--open`, a language filter with `--developers`, `--spoken-language` with `--source bestgithubrepos`, or `daily --developers` with `--source bestgithubrepos`.
 - Using an option with the wrong command, such as `--limit` on a fetch.
 - An empty or blank language filter. An empty history search, `--search ""`, matches everything.
 - A history limit outside the integers from 1 to 9223372036854775807.
@@ -65,7 +65,7 @@ embed in any app.
 | Message | Meaning |
 |---|---|
 | **Nothing new** | Every entry on the requested lists is in your history. |
-| **Nothing trending** | GitHub lists no repositories for those filters right now. |
+| **Nothing trending** | No repositories or developers were listed for those filters right now. |
 | **No repository entries have been recorded yet.** | The repository history is empty. |
 | **No repository entries match the filters.** | No saved entries match the language or non-empty search, even if the history is empty. |
 
@@ -144,7 +144,7 @@ These fields are `null` for developers. A missing, unreadable, or oversized star
 
 ### Developer details
 
-`popular_repo` is the popular repository as an `owner/repo` string. It is `null` if GitHub lists none, and for all repository entries.
+`popular_repo` is the popular repository as an `owner/repo` string. It is `null` if none is listed, and for all repository entries.
 
 <details>
 <summary>Example of a saved developer</summary>
@@ -186,7 +186,7 @@ Fields may be added. Renames and removals are announced in the [changelog](../CH
 
 Status 1 usually includes a one-line message on standard error starting with `trending-new:`. A broken pipe can end silently. Possible causes include the following.
 
-- GitHub couldn’t be reached, returned an error, rejected a filter, or returned a page the tool couldn’t verify or read.
+- GitHub or Best GitHub Repos couldn’t be reached, returned an error, rejected a filter, or returned a page the tool couldn’t verify or read.
 - The history couldn’t be opened, upgraded, or written. It may be busy or require a newer version.
 - `forget` couldn’t find one or more names. Successful removals still apply.
 - `--open` had no interactive input, fzf failed, or the numbered prompt couldn’t read the reply.
@@ -231,11 +231,11 @@ To keep a backup when [starting over](install.md#start-with-an-empty-history), c
 
 An entry is new when its name is absent from the local history for its kind. Repository and developer histories are separate. Names match regardless of ASCII case. A new star count, another language filter, or a return to a list doesn’t make an entry new again.
 
-Within a run, the first requested page containing an entry wins. Lists are checked in daily, weekly, then monthly order, with languages in the order you requested. Network completion order doesn’t affect the result.
+Within a run, the first requested page containing an entry wins. Sources are checked in GitHub Trending, Best GitHub Repos trending, then Best GitHub Repos picks order, each in daily, weekly, then monthly order, with languages in the order you requested. Network completion order doesn’t affect the result.
 
 ### Fetching
 
-Each list and language combination needs one page. Up to four pages are fetched at once. All requested pages must succeed before any results appear. GitHub sometimes ignores unknown filters, so the tool verifies selected filters on pages with results.
+Each source, list, and language combination needs one page. Up to four pages are fetched at once. All requested pages must succeed before any results appear. The tool verifies selected language filters on pages with results so an ignored filter cannot record unrelated repositories. Best GitHub Repos does not support `--spoken-language` or a daily developers list; when both sources are active, those unsupported pages are skipped.
 
 If a page fails after any retries, the run stops scheduling work and cancels retry waits. Requests already in flight may finish. No entries are shown or recorded.
 
@@ -257,6 +257,6 @@ Each attempt allows five seconds to connect and 20 seconds without receiving dat
 
 ### What is sent
 
-The tool requests public GitHub Trending pages over HTTPS. The address includes the requested list and any filters. The user agent is `trending-new/<version>`. No GitHub account or token is required. Requests may use credentials for `github.com` from your `~/.netrc` file.
+The tool requests public GitHub Trending and Best GitHub Repos (`bestgithubrepositories.com`) pages over HTTPS. The address includes the requested list and any filters. The user agent is `trending-new/<version>`. No account or token is required. Requests may use credentials for those hosts from your `~/.netrc` file.
 
 History searches and removals run locally. With `--open`, the addresses you choose go to your browser.

@@ -46,7 +46,8 @@ class CommandTests(unittest.TestCase):
         for option in grammar._OPTIONS:
             for group in option.help:
                 command = grammar._GROUP_COMMANDS[group][0]
-                value = "5" if option.flag == "--limit" else "weekly"
+                sample_values = {"--limit": "5", "--source": "github"}
+                value = sample_values.get(option.flag, "weekly")
                 positionals = ["alice"] if group == "forget" else []
                 for flag in (option.flag, option.flag[:-1]):
                     forms = [[flag, value], [f"{flag}={value}"]] if option.takes_value else [[flag]]
@@ -91,9 +92,46 @@ class CommandTests(unittest.TestCase):
         command = grammar.parse_arguments(["--lang=Python", "weekly", "--json", "--peek"])
         if not isinstance(command, grammar.FetchCommand):
             self.fail("expected a fetch command")
-        self.assertEqual(command.request.pages, (Page("repository", "weekly", "Python"),))
+        self.assertEqual(
+            command.request.pages,
+            (
+                Page("repository", "weekly", "Python", source="github"),
+                Page("repository", "weekly", "Python", source="bestgithubrepos-trending"),
+                Page("repository", "weekly", "Python", source="bestgithubrepos-picks"),
+            ),
+        )
         self.assertFalse(command.request.record)
         self.assertTrue(command.as_json)
+
+    def test_source_option_filters_and_combines_sources(self):
+        github_only = grammar.parse_arguments(["daily", "--source", "github"])
+        bgr_only = grammar.parse_arguments(["daily", "--source", "bestgithubrepos"])
+        combined = grammar.parse_arguments(
+            ["daily", "--source", "bestgithubrepos", "--source", "github"]
+        )
+        if not (
+            isinstance(github_only, grammar.FetchCommand)
+            and isinstance(bgr_only, grammar.FetchCommand)
+            and isinstance(combined, grammar.FetchCommand)
+        ):
+            self.fail("expected fetch commands")
+
+        self.assertEqual(github_only.request.pages, (Page("repository", "daily", source="github"),))
+        self.assertEqual(
+            bgr_only.request.pages,
+            (
+                Page("repository", "daily", source="bestgithubrepos-trending"),
+                Page("repository", "daily", source="bestgithubrepos-picks"),
+            ),
+        )
+        self.assertEqual(
+            combined.request.pages,
+            (
+                Page("repository", "daily", source="bestgithubrepos-trending"),
+                Page("repository", "daily", source="bestgithubrepos-picks"),
+                Page("repository", "daily", source="github"),
+            ),
+        )
 
 
 if __name__ == "__main__":

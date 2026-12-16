@@ -116,6 +116,24 @@ class ProgressTextTests(unittest.TestCase):
 
         self.assertEqual(frames, set(motion.SPINNER_FRAMES))
 
+    def test_progress_heading_adapts_to_sources(self):
+        bgr_only = (
+            Page("repository", "daily", source="bestgithubrepos-trending"),
+            Page("repository", "daily", source="bestgithubrepos-picks"),
+        )
+        mixed = (DAILY, *bgr_only)
+
+        self.assertEqual(
+            motion.progress_text(bgr_only, set(), {}, now=0).plain,
+            "⠋ Checking Best GitHub Repos  bestgithubrepos trending daily  "
+            "bestgithubrepos picks daily",
+        )
+        self.assertEqual(
+            motion.progress_text(mixed, {DAILY}, {}, now=0).plain,
+            "⠋ Checking Trending  ✓ daily  bestgithubrepos trending daily  "
+            "bestgithubrepos picks daily",
+        )
+
     def test_retry_note_says_what_failed_and_what_happens_next(self):
         retry = Retry(Page("repository", "weekly", "rust"), "GitHub answered HTTP 503", 2, 2, 5)
 

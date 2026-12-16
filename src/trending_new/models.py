@@ -9,9 +9,13 @@ from typing import Literal
 
 Kind = Literal["repository", "developer"]
 TimeRange = Literal["daily", "weekly", "monthly"]
+Source = Literal["github", "bestgithubrepos-trending", "bestgithubrepos-picks"]
+SourceGroup = Literal["github", "bestgithubrepos"]
 EntryKey = tuple[Kind, str]
 
 RANGES: tuple[TimeRange, ...] = ("daily", "weekly", "monthly")
+SOURCES: tuple[Source, ...] = ("github", "bestgithubrepos-trending", "bestgithubrepos-picks")
+SOURCE_GROUPS: tuple[SourceGroup, ...] = ("github", "bestgithubrepos")
 MAX_SQLITE_INTEGER = (1 << 63) - 1
 """Largest count the history can store or accept as a query limit."""
 
@@ -56,7 +60,7 @@ def without_control_characters(text: str) -> str:
 
 @dataclass(frozen=True)
 class Entry:
-    """A repository or developer from GitHub Trending or from the local history.
+    """A repository or developer from an upstream trending listing or from the local history.
 
     Entries loaded from history carry the values stored when they were first shown.
 
@@ -66,15 +70,15 @@ class Entry:
         url: The GitHub page of the repository or developer.
         description: The repository description, or the developer's display name. Empty when
             the page shows none, or when a developer's display name equals the login.
-        language: The repository language as GitHub displays it, or None when absent.
+        language: The repository language as listed upstream, or None when absent.
             Always None for developers.
         stars: Total repository stars at fetch time, or None when absent or unparseable.
         gained_stars: Stars gained during `trending_range`, or None when absent or
             unparseable.
         trending_range: The range the repository was fetched for. Always None for developers.
-        popular_repo: The developer's "Popular repo" as `owner/repo`, or None when GitHub
-            omits it. Always None for repositories.
-        language_color: GitHub's colour for `language` as `#rrggbb`, or None when unknown.
+        popular_repo: The developer's "Popular repo" as `owner/repo`, or None when omitted.
+            Always None for repositories.
+        language_color: The colour for `language` as `#rrggbb`, or None when unknown.
         first_seen_at: When the entry was recorded as seen. None for freshly fetched entries.
     """
 
@@ -122,34 +126,54 @@ class Entry:
 
 @dataclass(frozen=True)
 class Page:
-    """One GitHub Trending page: what it lists, for which range, and with which filters.
+    """One upstream listing page: what it lists, for which range, filters, and source.
 
     Attributes:
         kind: Whether the page lists repositories or developers.
-        time_range: The trending range of the page.
+        time_range: The trending range or pick window of the page.
         language: A programming-language filter such as "python", or None for all languages.
             Always None for developer pages.
         spoken_language: A spoken-language code such as "en" that filters repositories by the
-            language of their descriptions, or None for any.
+            language of their descriptions, or None for any. GitHub Trending only.
+        source: Which upstream listing this page comes from.
     """
 
     kind: Kind
     time_range: TimeRange
     language: str | None = None
     spoken_language: str | None = None
+    source: Source = "github"
 
     def __post_init__(self) -> None:
         """Reject invalid pages before constructing a request."""
-        if self.time_range not in RANGES or self.kind not in _IDENTIFIERS:
-            raise ValueError("Unknown Trending page or list.")
+        if (
+            self.time_range not in RANGES
+            or self.kind not in _IDENTIFIERS
+            or self.source not in SOURCES
+        ):
+            raise ValueError("Unknown Trending page, list, or source.")
         for value in (self.language, self.spoken_language):
             if value is not None and (self.kind == "developer" or not value.strip()):
                 raise ValueError("Only repository pages accept nonempty language filters.")
+        if self.spoken_language is not None and self.source != "github":
+            raise ValueError("Only GitHub Trending pages accept spoken-language filters.")
+        if self.kind == "developer" and self.source == "bestgithubrepos-picks":
+            raise ValueError("Best GitHub Repos picks only list repositories.")
+        if (
+            self.kind == "developer"
+            and self.source == "bestgithubrepos-trending"
+            and self.time_range == "daily"
+        ):
+            raise ValueError("Best GitHub Repos has no daily developers list.")
 
     @property
     def label(self) -> str:
         """A short name for progress output and messages, e.g. "daily" or "daily python"."""
-        return f"{self.time_range} {self.language}" if self.language else self.time_range
+        base = f"{self.time_range} {self.language}" if self.language else self.time_range
+        if self.source == "github":
+            return base
+        prefix = "trending" if self.source == "bestgithubrepos-trending" else "picks"
+        return f"bestgithubrepos {prefix} {base}"
 
 
 @dataclass(frozen=True)

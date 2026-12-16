@@ -28,7 +28,7 @@ Run the same command a second time. If the list hasn’t changed, you’ll see *
 trending-new history
 ```
 
-You can find a project here even after it leaves GitHub Trending. The star counts are from when you first saw it.
+You can find a project here even after it leaves the trending lists. The star counts are from when you first saw it.
 
 ## Everyday tasks
 
@@ -44,7 +44,14 @@ trending-new weekly
 
 You can also use `trending-new daily` or `trending-new monthly`. To check all three lists together, run `trending-new` or `trending-new all`.
 
-**What counts as new?** If you recorded a repository on Monday’s daily list, it stays out of Friday’s weekly results. Changing the language filter also keeps your history. When a project appears on several lists in one run, it appears under the first match, in daily, weekly, then monthly order.
+**What counts as new?** If you recorded a repository on Monday’s daily list, it stays out of Friday’s weekly results. Changing the language filter or source also keeps your history. When a project appears on several lists in one run, it appears under the first match, checking GitHub Trending before Best GitHub Repos (trending, then curated picks) in daily, weekly, then monthly order.
+
+To check only one source, pass `--source`:
+
+```bash
+trending-new daily --source github --peek
+trending-new daily --source bestgithubrepos --peek
+```
 
 ### Only some languages
 
@@ -68,7 +75,7 @@ You can also choose the language of the descriptions. This example checks today�
 trending-new daily --language python --spoken-language en
 ```
 
-Use a code such as `en` or `zh`. Both kinds of language filter apply to repositories only.
+Use a code such as `en` or `zh`. Spoken-language filtering applies to GitHub Trending repositories only. Both kinds of language filter apply to repositories only.
 
 ### Look without recording
 
@@ -127,7 +134,7 @@ Discover people on this week’s list.
 trending-new weekly --developers
 ```
 
-You’ll see each developer’s login, their display name, and a popular repository when GitHub provides one. Developers have their own history.
+You’ll see each developer’s login, their display name, and a popular repository when one is listed. Developers have their own history.
 
 ```bash
 trending-new history --developers

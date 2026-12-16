@@ -8,7 +8,7 @@
 
 <p align="center"><a href="#quick-start">Quick start</a> · <a href="docs/guide.md">Guide</a> · <a href="docs/reference.md">Reference</a> · <a href="CHANGELOG.md">Changelog</a></p>
 
-Browse repositories and developers in your terminal. Each run skips entries in your local history. You don’t need a GitHub account or token.
+Browse repositories and developers from GitHub Trending and [Best GitHub Repos](https://bestgithubrepositories.com/) in your terminal. Each run skips entries in your local history. You don’t need an account or token.
 
 ## Quick start
 

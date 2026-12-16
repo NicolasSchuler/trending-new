@@ -14,7 +14,7 @@ You may already be caught up. Check what’s in your history.
 trending-new history
 ```
 
-If you expected a project, a script or an earlier command may have recorded it. A run can write more entries to a file, pager, or pipe than you read. Language filters also share the same repository history.
+If you expected a project, a script or an earlier command may have recorded it. A run can write more entries to a file, pager, or pipe than you read. Language filters and sources also share the same repository history.
 
 - To look again, try `trending-new history --open`.
 - To keep a project eligible for a future check, [forget the entry](guide.md#show-something-again).
@@ -22,7 +22,7 @@ If you expected a project, a script or an earlier command may have recorded it. 
 
 ### Why does it say “Nothing trending”?
 
-GitHub’s list is empty for those filters right now. Try a broader check such as `trending-new daily --peek`. In JSON, both empty results appear as `[]`. See [result lines](reference.md#result-lines) for the distinction.
+The requested lists are empty for those filters right now. Try a broader check such as `trending-new daily --peek`. In JSON, both empty results appear as `[]`. See [result lines](reference.md#result-lines) for the distinction.
 
 ### A language filter doesn’t work
 
@@ -71,9 +71,9 @@ Release 0.1.0 uses a table with emoji headings. Check the available commands wit
 
 Check `HTTPS_PROXY` and any exceptions in `NO_PROXY`. If your organisation uses its own certificate authority, ask for its trusted certificate bundle and set `REQUESTS_CA_BUNDLE` to that file. See [environment variables](reference.md#environment-variables).
 
-### GitHub’s page structure may have changed
+### The page structure may have changed
 
-GitHub occasionally changes the Trending page. Check for an [update](install.md#upgrade-uninstall-and-start-over). If it still happens, please [report the problem](#reporting-a-problem). On the current version, a failed fetch records no entries.
+GitHub or Best GitHub Repos occasionally changes its page layout. Check for an [update](install.md#upgrade-uninstall-and-start-over). If it still happens, please [report the problem](#reporting-a-problem). On the current version, a failed fetch records no entries.
 
 ### The history is busy or couldn’t be saved
 

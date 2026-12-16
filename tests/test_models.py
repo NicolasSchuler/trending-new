@@ -58,6 +58,28 @@ class ModelTests(unittest.TestCase):
             replace(daily, kind="unknown")  # pyrefly: ignore[bad-argument-type] - runtime test
         with self.assertRaises(ValueError):
             replace(daily, time_range="yearly")  # pyrefly: ignore[bad-argument-type] - runtime test
+        with self.assertRaises(ValueError):
+            replace(daily, source="reddit")  # pyrefly: ignore[bad-argument-type] - runtime test
+
+    def test_page_rejects_unsupported_bestgithubrepos_combinations_and_formats_labels(self):
+        with self.assertRaises(ValueError):
+            Page("repository", "daily", spoken_language="en", source="bestgithubrepos-trending")
+        with self.assertRaises(ValueError):
+            Page("repository", "daily", spoken_language="en", source="bestgithubrepos-picks")
+        with self.assertRaises(ValueError):
+            Page("developer", "weekly", source="bestgithubrepos-picks")
+        with self.assertRaises(ValueError):
+            Page("developer", "daily", source="bestgithubrepos-trending")
+
+        self.assertEqual(Page("repository", "daily", "rust").label, "daily rust")
+        self.assertEqual(
+            Page("repository", "daily", "rust", source="bestgithubrepos-trending").label,
+            "bestgithubrepos trending daily rust",
+        )
+        self.assertEqual(
+            Page("repository", "weekly", source="bestgithubrepos-picks").label,
+            "bestgithubrepos picks weekly",
+        )
 
 
 if __name__ == "__main__":

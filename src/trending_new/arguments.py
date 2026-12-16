@@ -6,8 +6,8 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from trending_new import PROJECT_URL, __version__, motion
-from trending_new.application import FetchRequest, plan_fetch
-from trending_new.models import MAX_SQLITE_INTEGER, RANGES, Kind
+from trending_new.application import FetchFilters, FetchRequest, plan_fetch
+from trending_new.models import MAX_SQLITE_INTEGER, RANGES, SOURCE_GROUPS, Kind
 
 PROGRAM = "trending-new"
 FETCH_COMMANDS = ("all", *RANGES)
@@ -114,6 +114,11 @@ _OPTIONS = (
         {"metavar": "CODE", "type": _filter_value},
     ),
     _Option(
+        "--source",
+        {"fetch": "only check this source: github or bestgithubrepos; repeat to combine"},
+        {"action": "append", "metavar": "NAME", "choices": SOURCE_GROUPS},
+    ),
+    _Option(
         "--developers",
         {
             "fetch": "check Trending Developers instead of repositories",
@@ -161,7 +166,8 @@ _FETCH_USAGE = f"""{PROGRAM} [all | daily | weekly | monthly] [options]
 
 _DESCRIPTIONS: dict[CommandGroup, str] = {
     "fetch": f"""\
-Show GitHub Trending repositories or developers that have not been shown before.
+Show trending repositories or developers from GitHub Trending and Best GitHub Repos
+that have not been shown before.
 
 commands:
   all                      check the daily, weekly, and monthly lists (the default)
@@ -310,6 +316,31 @@ def _reject_misplaced_options(
             parser.error(f"{matches[0].flag} can only be used with {_any_of(commands)}")
 
 
+def _build_fetch_command(
+    parser: argparse.ArgumentParser,
+    command: str,
+    kind: Kind,
+    languages: tuple[str, ...],
+    arguments: argparse.Namespace,
+) -> FetchCommand:
+    """Validate fetch-only option combinations and plan the requested pages."""
+    if arguments.developers and arguments.spoken_language:
+        parser.error("--spoken-language cannot be used with --developers")
+    sources = tuple(arguments.source or SOURCE_GROUPS)
+    if arguments.spoken_language and "github" not in sources:
+        parser.error("--spoken-language cannot be used with --source bestgithubrepos")
+    if kind == "developer" and "github" not in sources and command == "daily":
+        parser.error("daily developers are only available with --source github")
+    request = plan_fetch(
+        kind,
+        [period for period in RANGES if command in ("all", period)],
+        FetchFilters(languages, arguments.spoken_language),
+        sources,
+        record=not arguments.peek,
+    )
+    return FetchCommand(request, as_json=arguments.json, open_entries=arguments.open)
+
+
 def parse_arguments(argv: Sequence[str]) -> FetchCommand | HistoryCommand | ForgetCommand:
     """Parse the command line.
 
@@ -359,13 +390,4 @@ def parse_arguments(argv: Sequence[str]) -> FetchCommand | HistoryCommand | Forg
             as_json=arguments.json,
             open_entries=arguments.open,
         )
-    if arguments.developers and arguments.spoken_language:
-        parser.error("--spoken-language cannot be used with --developers")
-    request = plan_fetch(
-        kind,
-        [period for period in RANGES if command in ("all", period)],
-        languages,
-        arguments.spoken_language,
-        record=not arguments.peek,
-    )
-    return FetchCommand(request, as_json=arguments.json, open_entries=arguments.open)
+    return _build_fetch_command(parser, command, kind, languages, arguments)

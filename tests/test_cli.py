@@ -108,7 +108,9 @@ class FetchCommandTests(CliTestCase):
             return menu + '<article class="Box-row"><h2><a href="/org/repo">repo</a></h2></article>'
 
         with patch.object(fetch, "_fetch_html", side_effect=response):
-            result = self.run_cli("--language", "rust", pages=fetch.fetch_entries)
+            result = self.run_cli(
+                "--language", "rust", "--source", "github", pages=fetch.fetch_entries
+            )
         self.assertEqual(result.status, 1)
         self.assertIn("verify", result.stderr)
         self.assertEqual(result.stdout, "")
@@ -127,27 +129,71 @@ class FetchCommandTests(CliTestCase):
 
         def pages(page: Page) -> list[Entry]:
             requested.append(page)
+            if page.source == "bestgithubrepos-trending" and page.time_range == "daily":
+                return [repository("owner/shared"), repository("owner/bgr-trending")]
+            if page.source == "bestgithubrepos-picks" and page.time_range == "daily":
+                return [
+                    repository("owner/bgr-trending", gained_stars=None, language_color=None),
+                    repository("owner/bgr-pick", gained_stars=None, language_color=None),
+                ]
+            if page.source != "github":
+                return []
             return listed[page.time_range]
 
         first = self.run_cli(pages=pages)
         second = self.run_cli(pages=pages)
 
         self.assertEqual((first.status, first.stderr), (0, ""))
+        self.assertEqual(len(requested[:9]), 9)
         self.assertCountEqual(
-            requested[:3], [Page("repository", r) for r in ("daily", "weekly", "monthly")]
+            [page for page in requested[:9] if page.source == "github"],
+            [Page("repository", r) for r in ("daily", "weekly", "monthly")],
         )
         lines = first.stdout.splitlines()
         self.assertEqual(lines[0], "GitHub Trending · Daily · all languages")
         self.assertEqual(lines[1], "1 new repository · ★ total stars · ↑ gained today")
         self.assertIn("GitHub Trending · Weekly · all languages", lines)
         self.assertIn("1 new repository · ★ total stars · ↑ gained this month", lines)
-        for identifier in ("owner/shared", "owner/weekly", "owner/monthly"):
+        self.assertIn("Best GitHub Repos · Trending · Daily · all languages", lines)
+        self.assertIn("Best GitHub Repos · Picks · Daily · all languages", lines)
+        expected_ids = {
+            "owner/shared",
+            "owner/weekly",
+            "owner/monthly",
+            "owner/bgr-trending",
+            "owner/bgr-pick",
+        }
+        for identifier in expected_ids:
             self.assertEqual(first.stdout.casefold().count(identifier), 1, identifier)
-        self.assertEqual(self.seen_identifiers(), {"owner/shared", "owner/weekly", "owner/monthly"})
+        self.assertEqual(self.seen_identifiers(), expected_ids)
         self.assertEqual(
             second.stdout,
-            "Nothing new · 3 repositories checked across 3 lists · last new entry just now\n",
+            "Nothing new · 5 repositories checked across 9 lists · last new entry just now\n",
         )
+
+    def test_source_flag_restricts_which_sources_are_fetched(self):
+        requested: list[Page] = []
+
+        def pages(page: Page) -> list[Entry]:
+            requested.append(page)
+            return [repository(f"owner/{page.source}")]
+
+        github = self.run_cli("daily", "--source", "github", "--peek", pages=pages)
+        self.assertEqual(github.status, 0)
+        self.assertEqual(requested, [Page("repository", "daily", source="github")])
+
+        requested.clear()
+        bgr = self.run_cli("daily", "--source", "bestgithubrepos", "--peek", pages=pages)
+        self.assertEqual(bgr.status, 0)
+        self.assertCountEqual(
+            requested,
+            [
+                Page("repository", "daily", source="bestgithubrepos-trending"),
+                Page("repository", "daily", source="bestgithubrepos-picks"),
+            ],
+        )
+        self.assertIn("Best GitHub Repos · Trending · Daily · all languages", bgr.stdout)
+        self.assertIn("Best GitHub Repos · Picks · Daily · all languages", bgr.stdout)
 
     def test_one_range_is_fetched_per_language_with_the_spoken_language(self):
         requested: list[Page] = []
@@ -187,6 +233,13 @@ class FetchCommandTests(CliTestCase):
 
         self.assertEqual(
             result.stdout,
+            "Nothing trending · no repositories listed for these filters right now\n",
+        )
+        github_only = self.run_cli(
+            "daily", "--language", "cobol", "--source", "github", pages=lambda page: []
+        )
+        self.assertEqual(
+            github_only.stdout,
             "Nothing trending · GitHub lists no repositories for these filters right now\n",
         )
 
@@ -405,7 +458,7 @@ class AllOrNothingTests(CliTestCase):
             redirect_stdout(output),
             ThreadPoolExecutor(max_workers=2) as executor,
         ):
-            runs = [executor.submit(cli.run, ["daily"]) for _ in range(2)]
+            runs = [executor.submit(cli.run, ["daily", "--source", "github"]) for _ in range(2)]
             statuses = [run.result(timeout=10) for run in runs]
 
         self.assertEqual(statuses, [0, 0])
@@ -679,6 +732,22 @@ class UsageTests(CliTestCase):
             (
                 "history --spoken-language en",
                 f"--spoken-language can only be used with {fetch_commands}",
+            ),
+            (
+                "history --source github",
+                f"--source can only be used with {fetch_commands}",
+            ),
+            (
+                "daily --source bestgithubrepos --spoken-language en",
+                "--spoken-language cannot be used with --source bestgithubrepos",
+            ),
+            (
+                "daily --developers --source bestgithubrepos",
+                "daily developers are only available with --source github",
+            ),
+            (
+                "daily --source reddit",
+                "argument --source: invalid choice: 'reddit'",
             ),
             (
                 "forget --json a/b",

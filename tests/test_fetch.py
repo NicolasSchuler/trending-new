@@ -79,6 +79,51 @@ class RequestTests(unittest.TestCase):
                 "https://github.com/trending/developers",
                 {"since": "daily"},
             ),
+            (
+                Page("repository", "daily", source="bestgithubrepos-trending"),
+                "https://bestgithubrepositories.com/trending/today",
+                {},
+            ),
+            (
+                Page("repository", "weekly", "python", source="bestgithubrepos-trending"),
+                "https://bestgithubrepositories.com/trending",
+                {},
+            ),
+            (
+                Page("repository", "monthly", source="bestgithubrepos-trending"),
+                "https://bestgithubrepositories.com/trending/month",
+                {},
+            ),
+            (
+                Page("developer", "weekly", source="bestgithubrepos-trending"),
+                "https://bestgithubrepositories.com/trending/developers",
+                {},
+            ),
+            (
+                Page("developer", "monthly", source="bestgithubrepos-trending"),
+                "https://bestgithubrepositories.com/trending/developers/month",
+                {},
+            ),
+            (
+                Page("repository", "daily", source="bestgithubrepos-picks"),
+                "https://bestgithubrepositories.com/search",
+                {"period": "day"},
+            ),
+            (
+                Page("repository", "daily", "bash", source="bestgithubrepos-picks"),
+                "https://bestgithubrepositories.com/search",
+                {"period": "day", "language": "Shell"},
+            ),
+            (
+                Page("repository", "weekly", "cpp", source="bestgithubrepos-picks"),
+                "https://bestgithubrepositories.com/search",
+                {"period": "week", "language": "C++"},
+            ),
+            (
+                Page("repository", "monthly", "jupyter-notebook", source="bestgithubrepos-picks"),
+                "https://bestgithubrepositories.com/search",
+                {"period": "month", "language": "Jupyter Notebook"},
+            ),
         )
         for page, url, params in cases:
             with self.subTest(page=page):
@@ -187,6 +232,17 @@ class RequestTests(unittest.TestCase):
             "Could not fetch GitHub Trending (weekly rust): GitHub answered HTTP 404.",
         )
         self.assertEqual((self.sleeps, self.retries), ([], []))
+
+    def test_bestgithubrepos_error_names_best_github_repos(self):
+        page = Page("repository", "daily", source="bestgithubrepos-picks")
+        with self.assertRaises(TrendingError) as raised:
+            self.fetch([response(404)], page=page)
+
+        self.assertEqual(
+            str(raised.exception),
+            "Could not fetch Best GitHub Repos (bestgithubrepos picks daily): "
+            "Best GitHub Repos answered HTTP 404.",
+        )
 
     def test_unavailable_certificate_bundle_is_reported_without_raw_os_details(self):
         with self.assertRaisesRegex(TrendingError, "REQUESTS_CA_BUNDLE") as raised:

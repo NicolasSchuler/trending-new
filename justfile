@@ -17,7 +17,7 @@ check-cov:
     uv run pyrefly check
     uv lock --check
 
-# Run opt-in live smoke tests against github.com/trending (uses --peek and temp state).
+# Run opt-in live smoke tests against GitHub Trending and Best GitHub Repos (uses --peek and temp state).
 live:
     NETRC=/dev/null TRENDING_NEW_LIVE=1 uv run pytest tests/test_live.py
 

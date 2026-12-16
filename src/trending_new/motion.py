@@ -80,7 +80,14 @@ def progress_text(
     frame = SPINNER_FRAMES[int(now * FRAMES_PER_SECOND) % len(SPINNER_FRAMES)]
     line = Text(no_wrap=True, overflow="ellipsis")
     line.append(f"{frame} ", style="cyan")
-    line.append("Checking GitHub Trending")
+    sources = {page.source for page in pages}
+    if sources <= {"github"}:
+        label = "Checking GitHub Trending"
+    elif "github" not in sources:
+        label = "Checking Best GitHub Repos"
+    else:
+        label = "Checking Trending"
+    line.append(label)
     countdowns = {
         page: math.ceil(due - now)
         for page, due in retry_at.items()

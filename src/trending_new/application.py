@@ -7,7 +7,17 @@ from datetime import datetime
 
 from trending_new import store
 from trending_new.errors import TrendingError
-from trending_new.models import RANGES, Entry, EntryKey, Kind, Page, TimeRange, normalize_language
+from trending_new.models import (
+    RANGES,
+    SOURCE_GROUPS,
+    Entry,
+    EntryKey,
+    Kind,
+    Page,
+    SourceGroup,
+    TimeRange,
+    normalize_language,
+)
 
 
 @dataclass(frozen=True)
@@ -30,23 +40,55 @@ class FetchRequest:
         return self.pages[0].kind
 
 
+@dataclass(frozen=True, slots=True)
+class FetchFilters:
+    """Optional language filters for a repository fetch."""
+
+    languages: tuple[str, ...] = ()
+    spoken_language: str | None = None
+
+
 def plan_fetch(
     kind: Kind,
     ranges: Sequence[TimeRange] = RANGES,
-    languages: Sequence[str] = (),
-    spoken_language: str | None = None,
+    filters: FetchFilters = FetchFilters(),
+    sources: Sequence[SourceGroup] = SOURCE_GROUPS,
     *,
     record: bool,
 ) -> FetchRequest:
-    """Plan one page per list and language, preserving the first spelling of each filter."""
+    """Plan one page per source, list, and language, preserving first filter spellings."""
     distinct: dict[str | None, str] = {}
-    for language in languages:
+    for language in filters.languages:
         distinct.setdefault(normalize_language(language), language)
-    filters = tuple(distinct.values()) or (None,)
-    pages = tuple(
-        Page(kind, period, language, spoken_language) for period in ranges for language in filters
-    )
-    return FetchRequest(pages, record=record)
+    language_filters = tuple(distinct.values()) or (None,)
+    pages: list[Page] = []
+    for source in dict.fromkeys(sources):
+        if source == "github":
+            pages.extend(
+                Page(kind, period, language, filters.spoken_language, source="github")
+                for period in ranges
+                for language in language_filters
+            )
+            continue
+        if source != "bestgithubrepos":
+            raise ValueError("Unknown source.")
+        if filters.spoken_language is not None:
+            continue
+        trending_ranges = tuple(
+            period for period in ranges if kind == "repository" or period != "daily"
+        )
+        pages.extend(
+            Page(kind, period, language, source="bestgithubrepos-trending")
+            for period in trending_ranges
+            for language in language_filters
+        )
+        if kind == "repository":
+            pages.extend(
+                Page(kind, period, language, source="bestgithubrepos-picks")
+                for period in ranges
+                for language in language_filters
+            )
+    return FetchRequest(tuple(pages), record=record)
 
 
 @dataclass(frozen=True)

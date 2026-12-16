@@ -4,6 +4,7 @@ User-visible changes in each release of trending-new, newest first.
 
 ## Unreleased
 
+- Added [Best GitHub Repos](https://bestgithubrepositories.com/) (the companion site for `r/BestGitHubRepos`) as an upstream source alongside GitHub Trending, fetching both its trending lists and its hand-picked daily, weekly, and monthly picks by default, and deduplicating across sources in the shared local history. Use `--source github` or `--source bestgithubrepos` to check a single source.
 - [Peek](docs/icons/peek.svg), the magpie in the README, is available with a [light](docs/icons/peek-light.png), [dark](docs/icons/peek-dark.png), or [transparent](docs/icons/peek.png) background.
 - The README now starts with a preview that leaves entries unseen. Separate pages cover [installation](docs/install.md), [everyday use](docs/guide.md), [automation](docs/automation.md), and [troubleshooting](docs/troubleshooting.md). The [reference](docs/reference.md) groups JSON fields by entry type.
 - A short [guide for LLMs](llms.txt) explains the commands, their effects on history, and how to interpret the results. [llm.txt](llm.txt) points to the same guide.
