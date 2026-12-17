@@ -1,4 +1,6 @@
-# Build standalone executables with PyInstaller and publish them as a GitHub Release.
+# Build standalone executables with PyInstaller, publish a GitHub Release,
+# upload the Python package to PyPI via Trusted Publishing, and update
+# NicolasSchuler/homebrew-tap.
 # Triggered by pushing a version tag that matches `__version__` in `src/trending_new/__init__.py`,
 # e.g. `git tag v<version> && git push origin v<version>`; see CONTRIBUTING.md.
 # Every job installs exactly the dependency versions recorded in `uv.lock`.
@@ -109,3 +111,137 @@ jobs:
           gh release create "$GITHUB_REF_NAME" artifacts/*
           --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
           --notes "What changed: https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/CHANGELOG.md"
+
+  publish-pypi:
+    needs: release
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: latest-known
+          require-checksums: true
+      - name: Build sdist and wheel
+        run: uv build
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+
+  update-homebrew:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check for Homebrew tap token
+        id: check
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "::notice::HOMEBREW_TAP_TOKEN is not set; skipping Homebrew tap update."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Download release archives
+        if: steps.check.outputs.enabled == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Checkout homebrew-tap
+        if: steps.check.outputs.enabled == 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: NicolasSchuler/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+      - name: Update Formula/trending-new.rb
+        if: steps.check.outputs.enabled == 'true'
+        env:
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'EOF'
+          import hashlib
+          import os
+          from pathlib import Path
+
+          tag = os.environ["TAG"]
+          version = tag.removeprefix("v")
+          repo = os.environ["REPO"]
+
+          def sha256(target: str) -> str:
+              data = Path(f"artifacts/trending-new-{target}.tar.gz").read_bytes()
+              return hashlib.sha256(data).hexdigest()
+
+          formula = f"""class TrendingNew < Formula
+            desc "GitHub Trending and Best GitHub Repos in your terminal, minus repeats"
+            homepage "https://github.com/{repo}"
+            license "MIT"
+            version "{version}"
+
+            on_macos do
+              on_arm do
+                url "https://github.com/{repo}/releases/download/{tag}/trending-new-macos-arm64.tar.gz"
+                sha256 "{sha256("macos-arm64")}"
+              end
+
+              on_intel do
+                url "https://github.com/{repo}/releases/download/{tag}/trending-new-macos-x86_64.tar.gz"
+                sha256 "{sha256("macos-x86_64")}"
+              end
+            end
+
+            on_linux do
+              on_arm do
+                url "https://github.com/{repo}/releases/download/{tag}/trending-new-linux-arm64.tar.gz"
+                sha256 "{sha256("linux-arm64")}"
+              end
+
+              on_intel do
+                url "https://github.com/{repo}/releases/download/{tag}/trending-new-linux-x86_64.tar.gz"
+                sha256 "{sha256("linux-x86_64")}"
+              end
+            end
+
+            def install
+              bin.install "trending-new"
+              prefix.install "THIRD_PARTY_NOTICES.md"
+            end
+
+            test do
+              assert_match version.to_s, shell_output("#{{bin}}/trending-new --version")
+              ENV["XDG_DATA_HOME"] = testpath
+              assert_match "No repository entries have been recorded yet.",
+                shell_output("#{{bin}}/trending-new history")
+            end
+          end
+          """
+
+          target_path = Path("tap/Formula/trending-new.rb")
+          target_path.parent.mkdir(parents=True, exist_ok=True)
+          target_path.write_text(formula, encoding="utf-8")
+          EOF
+      - name: Commit and push formula update
+        if: steps.check.outputs.enabled == 'true'
+        working-directory: tap
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/trending-new.rb
+          if git diff --cached --quiet; then
+            echo "Formula/trending-new.rb is already up to date."
+          else
+            git commit -m "trending-new ${TAG#v}"
+            git push
+          fi

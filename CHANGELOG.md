@@ -4,6 +4,16 @@ User-visible changes in each release of trending-new, newest first.
 
 ## Unreleased
 
+## 0.2.1 - 2026-12-17
+
+### Added
+
+- Homebrew tap distribution (`brew install NicolasSchuler/tap/trending-new`) and PyPI package publishing (`uv tool install trending-new`, `uvx trending-new`, `pipx install trending-new`).
+
+### Changed
+
+- Updated installation, automation, reference, and troubleshooting documentation for `0.2.0`+ releases, Best GitHub Repos, Homebrew, and PyPI.
+
 ## 0.2.0 - 2026-12-16
 
 ### Added

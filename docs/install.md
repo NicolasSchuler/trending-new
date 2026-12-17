@@ -2,19 +2,38 @@
 
 **Install** · [Guide](guide.md) · [Automation](automation.md) · [Troubleshooting](troubleshooting.md) · [Reference](reference.md)
 
-- **[With uv](#with-uv)** you get the code on `main`, including the terminal layout in the [README](../README.md).
-- **[With a prebuilt binary](#prebuilt-binary)** you get the latest release for macOS or Linux. You don’t need Python.
+- **[With Homebrew](#with-homebrew)** you get the latest release for macOS or Linux via `NicolasSchuler/tap`, with no Python setup.
+- **[With uv](#with-uv)** you get the released package from PyPI (or the code on `main` with Git).
+- **[With a prebuilt binary](#prebuilt-binary)** you get the latest release for macOS or Linux directly from GitHub.
 - **[From a checkout](../CONTRIBUTING.md#set-up)** you can run and change the source code.
 
 Already installed? See [upgrading, switching, and uninstalling](#upgrade-uninstall-and-start-over).
 
-## With uv
+## With Homebrew
 
-You’ll need [uv](https://docs.astral.sh/uv/getting-started/installation/) and Git. The tool runs in its own environment. If you don’t have Python 3.11 or newer, [uv can download it](https://docs.astral.sh/uv/guides/install-python/).
+Install from the tap on macOS or Linux with [Homebrew](https://brew.sh/):
 
 ```bash
-uv tool install git+https://github.com/NicolasSchuler/trending-new
+brew install NicolasSchuler/tap/trending-new
 ```
+
+Check the installation.
+
+```bash
+trending-new --help
+```
+
+If you see the list of commands, you’re ready for [your first run](guide.md#your-first-run).
+
+## With uv
+
+You’ll need [uv](https://docs.astral.sh/uv/getting-started/installation/). The tool runs in its own environment. If you don’t have Python 3.11 or newer, [uv can download it](https://docs.astral.sh/uv/guides/install-python/).
+
+```bash
+uv tool install trending-new
+```
+
+You can also try a single preview without installing using `uvx trending-new daily --peek`, or install with `pipx install trending-new`.
 
 If uv reports that its tool directory is missing from your `PATH`, run `uv tool update-shell` and open a new terminal.
 
@@ -26,11 +45,17 @@ trending-new --help
 
 If you see the list of commands, you’re ready for [your first run](guide.md#your-first-run).
 
-To pin a release, append `@` and its full tag from the [releases page](https://github.com/NicolasSchuler/trending-new/releases) to the installation URL. Release 0.1.0 predates uv tool installation.
+To install the development branch (`main`) or pin a Git tag, install from GitHub (requires Git):
+
+```bash
+uv tool install git+https://github.com/NicolasSchuler/trending-new
+```
+
+To pin a release from Git, append `@` and its full tag from the [releases page](https://github.com/NicolasSchuler/trending-new/releases) to the URL. Release 0.1.0 predates uv tool installation.
 
 ## Prebuilt binary
 
-The [latest release](https://github.com/NicolasSchuler/trending-new/releases/latest) may differ from `main`. Release 0.1.0 displays a table and supports `--help`. It predates `--version` and the separate command help screens. See the [0.1.0 usage examples](https://github.com/NicolasSchuler/trending-new/blob/v0.1.0/README.md) if you have that version.
+The [latest release](https://github.com/NicolasSchuler/trending-new/releases/latest) includes prebuilt executables for macOS and Linux. Release 0.1.0 displays a table and supports `--help`, and predates `--version` and the separate command help screens; see the [0.1.0 usage examples](https://github.com/NicolasSchuler/trending-new/blob/v0.1.0/README.md) if you still have that version.
 
 ### Choose a download
 
@@ -107,13 +132,18 @@ Open a new terminal and try `trending-new --help` again.
 
 ## Upgrade, uninstall, and start over
 
-**Upgrading or uninstalling keeps your history.** Check `command -v trending-new` before switching methods. A uv installation, a binary, and a link to a checkout can all use the same path.
+**Upgrading or uninstalling keeps your history.** Check `command -v trending-new` before switching methods. A Homebrew installation, a uv installation, a binary, and a link to a checkout can all put `trending-new` on your `PATH`.
+
+### Update or remove a Homebrew installation
+
+- To update, run `brew upgrade trending-new`.
+- To uninstall, run `brew uninstall trending-new`.
 
 ### Update or remove a uv installation
 
-- To update an installation following `main`, run `uv tool upgrade trending-new`.
-- A pinned installation stays on its tag. To switch tags, run the install command again with `--force` and the new tag.
-- To uninstall or switch to a binary, run `uv tool uninstall trending-new`.
+- To update, run `uv tool upgrade trending-new`.
+- A Git-pinned installation stays on its tag. To switch tags, run the install command again with `--force` and the new tag.
+- To uninstall or switch to another method, run `uv tool uninstall trending-new`.
 
 ### With a binary or checkout
 

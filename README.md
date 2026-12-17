@@ -12,10 +12,16 @@ Browse repositories and developers from GitHub Trending and [Best GitHub Repos](
 
 ## Quick start
 
-Install from `main` with [uv and Git](docs/install.md#with-uv), or [get a macOS or Linux binary](docs/install.md#prebuilt-binary).
+Install with [Homebrew](docs/install.md#with-homebrew), [uv](docs/install.md#with-uv), or a [macOS or Linux binary](docs/install.md#prebuilt-binary).
 
 ```bash
-uv tool install git+https://github.com/NicolasSchuler/trending-new
+brew install NicolasSchuler/tap/trending-new
+```
+
+Or with uv:
+
+```bash
+uv tool install trending-new
 ```
 
 Preview today’s repositories without adding them to your history.
@@ -24,7 +30,7 @@ Preview today’s repositories without adding them to your history.
 trending-new daily --peek
 ```
 
-Run `trending-new` to check the daily, weekly, and monthly lists and record each new repository once.
+Run `trending-new` to check the daily, weekly, and monthly lists across GitHub Trending and Best GitHub Repos and record each new repository once.
 
 ![Two runs of trending-new. The first shows three daily repositories and one weekly repository. The second reports “Nothing new” after checking 47 repositories.](docs/demo.svg)
 

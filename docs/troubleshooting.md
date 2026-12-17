@@ -28,7 +28,7 @@ The requested lists are empty for those filters right now. Try a broader check s
 
 Check the spelling against the language in the GitHub Trending address. For example, try `--language jupyter-notebook`. For the language of descriptions, use a code such as `--spoken-language en`.
 
-If the command says it couldn’t verify the selected language, check the page on GitHub. If the filter is available there, please [report the problem](#reporting-a-problem). A failed check on the current version leaves entries available for your next run.
+If the command says it couldn’t verify the selected language, check the page on GitHub or Best GitHub Repos. If the filter is available there, please [report the problem](#reporting-a-problem). A failed check on the current version leaves entries available for your next run.
 
 ### Why are the star counts different on GitHub?
 
@@ -45,7 +45,7 @@ Run `command -v trending-new`. If it prints nothing, your shell may be missing t
 
 ### Git executable not found
 
-Installing from GitHub with uv requires Git. Install it with your package manager, or accept the Command Line Tools prompt on macOS. Then [try the installation again](install.md#with-uv).
+Installing from GitHub (`git+https://...`) with uv requires Git. Install it with your package manager, or accept the Command Line Tools prompt on macOS, then [try the installation again](install.md#with-uv). Installing from PyPI (`uv tool install trending-new`), [Homebrew](install.md#with-homebrew), or a [prebuilt binary](install.md#prebuilt-binary) doesn’t require Git.
 
 ### Executable already exists
 
@@ -63,7 +63,7 @@ The standalone binaries aren’t notarised by Apple. You can [install with uv](i
 
 ### The output looks different or --version is unrecognised
 
-Release 0.1.0 uses a table with emoji headings. Check the available commands with `trending-new --help`. For the layout shown in the README, [install from main](install.md#with-uv).
+Release 0.1.0 uses a table with emoji headings. Check the available commands with `trending-new --help`. For the layout and commands shown in the README, upgrade to 0.2.0 or later with [Homebrew](install.md#with-homebrew), [uv](install.md#with-uv), or a [prebuilt binary](install.md#prebuilt-binary).
 
 ## Connection and storage
 

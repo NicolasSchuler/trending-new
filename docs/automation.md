@@ -8,7 +8,7 @@
 - To send each project to a scheduled job once, [give the job its own history](#schedule-a-daily-check).
 - To work with entries you’ve already seen, [read your history](#export-your-history).
 
-These examples follow `main`. **Release 0.1.0 can record entries before it writes JSON.** If a check fails on that version, look in history before retrying. For the [recording behaviour](reference.md#recording) described here, [install with uv](install.md#with-uv).
+**Release 0.1.0 can record entries before it writes JSON.** If a check fails on that version, look in history before retrying. For the [recording behaviour](reference.md#recording) described here, upgrade to 0.2.0 or later with [Homebrew](install.md#with-homebrew), [uv](install.md#with-uv), or a [prebuilt binary](install.md#prebuilt-binary).
 
 ## Get new entries as JSON
 

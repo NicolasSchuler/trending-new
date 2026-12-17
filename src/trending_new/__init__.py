@@ -1,6 +1,6 @@
-"""GitHub Trending in your terminal, minus everything it has already shown you."""
+"""GitHub Trending and Best GitHub Repos in your terminal, minus what you have already seen."""
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 PROJECT_URL = "https://github.com/NicolasSchuler/trending-new"
 """Where the code, the documentation, and the issue tracker live."""

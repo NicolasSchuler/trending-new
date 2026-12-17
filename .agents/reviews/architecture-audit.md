@@ -43,7 +43,7 @@ for p in sorted(root.glob("*.py")):
    - `application.show_new_entries` holds `BEGIN IMMEDIATE` across selection, `record_seen`, and `write(result)`; `write` flushes stdout before returning.
    - `--peek` opens `?mode=ro`, never creates or migrates the database, and closes its read snapshot before printing.
    - `render.json_text` enumerates public JSON fields explicitly.
-   - All GitHub-sourced text passes through `models.without_control_characters`.
+   - All upstream-sourced text passes through `models.without_control_characters`.
 4. **Architectural triggers & anti-bloat:**
    - Any 3+ `if`/`elif`/`match` dispatch chains switching on a mode, backend, or strategy that should become a `Protocol` or dispatch table?
    - Any 3+ recurring co-traveling parameters that should become a frozen domain type?

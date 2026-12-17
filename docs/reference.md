@@ -28,7 +28,7 @@ The following give a usage error (status 2) before a fetch.
 
 ## Reading the output
 
-A check prints a section for each list and language with new entries. Here’s one fictional repository on a narrow terminal.
+A check prints a section for each source, list, and language with new entries. Curated picks from Best GitHub Repos show total stars without a gain (`↑`). Here’s one fictional repository on a narrow terminal.
 
 ```text
 GitHub Trending · Daily · all languages
@@ -235,7 +235,7 @@ Within a run, the first requested page containing an entry wins. Sources are che
 
 ### Fetching
 
-Each source, list, and language combination needs one page. Up to four pages are fetched at once. All requested pages must succeed before any results appear. The tool verifies selected language filters on pages with results so an ignored filter cannot record unrelated repositories. Best GitHub Repos does not support `--spoken-language` or a daily developers list; when both sources are active, those unsupported pages are skipped.
+Each source, list, and language combination needs one page—for repositories, Best GitHub Repos fetches both its trending list and its curated picks. Up to four pages are fetched at once. All requested pages must succeed before any results appear. The tool verifies selected language filters on pages with results so an ignored filter cannot record unrelated repositories. Best GitHub Repos does not support `--spoken-language` or a daily developers list; when both sources are active, those unsupported pages are skipped.
 
 If a page fails after any retries, the run stops scheduling work and cancels retry waits. Requests already in flight may finish. No entries are shown or recorded.
 
