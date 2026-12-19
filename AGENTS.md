@@ -1,6 +1,6 @@
 # Agent Guidelines
 
-`trending-new` is a Python `>=3.11` CLI managed with `uv`, tested with `pytest` + `coverage`, linted with `ruff`, and type-checked with `pyrefly`. Read `ARCHITECTURE.md` for module boundaries and invariants, and `CONTRIBUTING.md` for contributor/release details.
+`trending-new` is a Python `>=3.11.5` CLI managed with `uv`, tested with `pytest` + `coverage`, linted with `ruff`, and type-checked with `pyrefly`. Read `ARCHITECTURE.md` for module boundaries and invariants, and `CONTRIBUTING.md` for contributor/release details.
 
 ## Verification & Operational Safety
 

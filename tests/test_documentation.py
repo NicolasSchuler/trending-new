@@ -40,6 +40,12 @@ def _anchors(path: Path) -> set[str]:
     }
 
 
+_REPO_PREFIXES = (
+    "https://github.com/NicolasSchuler/trending-new/blob/main/",
+    "https://raw.githubusercontent.com/NicolasSchuler/trending-new/main/",
+)
+
+
 class DocumentationTests(unittest.TestCase):
     """Check user-facing examples against local files and the real CLI contracts."""
 
@@ -51,14 +57,50 @@ class DocumentationTests(unittest.TestCase):
             _ROOT / "CHANGELOG.md",
         ):
             for element in _page(path).select("a[href], img[src]"):
-                link = urlsplit(str(element.get("href") or element.get("src")))
+                raw = str(element.get("href") or element.get("src"))
+                link = urlsplit(raw)
                 if link.scheme or link.netloc:
+                    repo_rel = next(
+                        (
+                            raw.removeprefix(prefix)
+                            for prefix in _REPO_PREFIXES
+                            if raw.startswith(prefix)
+                        ),
+                        None,
+                    )
+                    if repo_rel is None:
+                        continue
+                    rel_link = urlsplit(repo_rel)
+                    with self.subTest(page=path.name, link=raw):
+                        target = (_ROOT / unquote(rel_link.path)).resolve()
+                        self.assertTrue(target.is_file(), f"Missing file {target}")
+                        if rel_link.fragment:
+                            self.assertIn(unquote(rel_link.fragment), _anchors(target))
                     continue
                 with self.subTest(page=path.name, link=link.geturl()):
                     target = (path.parent / unquote(link.path)).resolve() if link.path else path
                     self.assertTrue(target.is_file(), f"Missing file {target}")
                     if link.fragment:
                         self.assertIn(unquote(link.fragment), _anchors(target))
+
+    def test_readme_uses_absolute_links_for_pypi(self):
+        for element in _page(_ROOT / "README.md").select("a[href], img[src]"):
+            raw = str(element.get("href") or element.get("src"))
+            link = urlsplit(raw)
+            if (
+                element.name == "a"
+                and not (link.scheme or link.netloc or link.path)
+                and link.fragment
+            ):
+                continue  # Same-page fragment anchors (e.g. #quick-start) work on PyPI.
+            with self.subTest(link=raw):
+                self.assertEqual(link.scheme, "https")
+                self.assertTrue(link.netloc)
+                if element.name == "img":
+                    self.assertFalse(
+                        raw.startswith("https://github.com/NicolasSchuler/trending-new/blob/"),
+                        "Use raw.githubusercontent.com for repository images on PyPI",
+                    )
 
     def test_documented_commands_parse(self):
         # Match the CLI inside a shell example, stopping at redirection or a pipeline.

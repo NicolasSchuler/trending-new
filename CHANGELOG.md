@@ -4,6 +4,21 @@ User-visible changes in each release of trending-new, newest first.
 
 ## Unreleased
 
+## 0.2.2 - 2026-12-19
+
+### Added
+
+- Build provenance attestations for the GitHub release archives and `SHA256SUMS`.
+
+### Changed
+
+- Prebuilt Linux executables are now built on Ubuntu 24.04 (glibc 2.39) instead of Ubuntu 22.04 (glibc 2.35).
+- Source installations now require Python 3.11.5 or newer so all environments resolve patched `soupsieve` (`>=4.0.0`) rather than the older Python `<3.11.5` fallback.
+
+### Fixed
+
+- Links and images in the PyPI project README now use absolute GitHub URLs so they render outside the repository.
+
 ## 0.2.1 - 2026-12-17
 
 ### Added

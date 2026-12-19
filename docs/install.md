@@ -27,7 +27,7 @@ If you see the list of commands, you’re ready for [your first run](guide.md#yo
 
 ## With uv
 
-You’ll need [uv](https://docs.astral.sh/uv/getting-started/installation/). The tool runs in its own environment. If you don’t have Python 3.11 or newer, [uv can download it](https://docs.astral.sh/uv/guides/install-python/).
+You’ll need [uv](https://docs.astral.sh/uv/getting-started/installation/). The tool runs in its own environment. If you don’t have Python 3.11.5 or newer, [uv can download it](https://docs.astral.sh/uv/guides/install-python/).
 
 ```bash
 uv tool install trending-new
@@ -68,7 +68,7 @@ Run `uname -sm` to identify your machine.
 | Linux on 64-bit Intel or AMD | `linux-x86_64` |
 | Linux on 64-bit Arm | `linux-arm64` |
 
-The Linux builds use Ubuntu 22.04 with glibc 2.35. Older systems may need [uv](#with-uv). Use uv on musl systems such as Alpine. Windows is untested and has no prebuilt binary.
+The Linux builds use Ubuntu 24.04 with glibc 2.39. Older systems may need [uv](#with-uv). Use uv on musl systems such as Alpine. Windows is untested and has no prebuilt binary.
 
 ### Download and check the archive
 

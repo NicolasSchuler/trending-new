@@ -37,7 +37,7 @@ export XDG_DATA_HOME=$(mktemp -d)
 
 ## Checks
 
-The [checks workflow](.github/workflows/checks.yml) runs the offline tests on Python 3.11 and 3.15 for branch pushes and pull requests. The Python 3.11 job also reports branch coverage and checks lint, formatting, types, and the lowest available versions of the direct dependencies. Run these checks locally before each commit with `just check`, or individually:
+The [checks workflow](.github/workflows/checks.yml) runs the offline tests on Python 3.11 and 3.15 for pushes to `main` and pull requests. The Python 3.11 job also audits locked dependencies, reports branch coverage, and checks lint, formatting, types, and the lowest available versions of the direct dependencies, while a separate security job checks workflows and scans for leaked secrets. Run the offline checks locally before each commit with `just check`, or individually:
 
 ```bash
 uv run pytest
@@ -166,7 +166,7 @@ Each release archive carries `THIRD_PARTY_NOTICES.md` next to the executable. Th
 
 ## Releasing (maintainers)
 
-The version is `__version__` in `src/trending_new/__init__.py`. `--version` prints it, and requests to upstream sites send it in the user agent. Pushing a tag `v<version>` starts `.github/workflows/release.yml`. The workflow checks that the tag matches `__version__` and runs the tests. It then builds the four executables from `uv.lock`, publishes them with a `SHA256SUMS` file as a GitHub release whose notes start with a link to `CHANGELOG.md`, publishes the source distribution and wheel to PyPI via Trusted Publishing, and updates `Formula/trending-new.rb` in `NicolasSchuler/homebrew-tap` (when `HOMEBREW_TAP_TOKEN` is configured).
+The version is `__version__` in `src/trending_new/__init__.py`. `--version` prints it, and requests to upstream sites send it in the user agent. Pushing a tag `v<version>` starts `.github/workflows/release.yml`. The workflow checks that the tag matches `__version__` and runs the tests. It then builds the four executables from `uv.lock`, validates and packages the source distribution and wheel, publishes the executables with `SHA256SUMS` and build provenance attestations as a GitHub release whose notes start with a link to `CHANGELOG.md`, publishes the source distribution and wheel to PyPI via Trusted Publishing, and opens a pull request updating `Formula/trending-new.rb` in `NicolasSchuler/homebrew-tap` (when `HOMEBREW_TAP_TOKEN` is configured).
 
 1. Set `__version__` to the new version. In `src/trending_new/arguments.py`, set `_GUIDE_REF = f"v{__version__}"` so users of that release get its guide. Use `_GUIDE_REF = "main"` when starting the next unreleased version.
 2. In `CHANGELOG.md`, give the new version's section the heading `## <version> - YYYY-MM-DD` with today's date. Move the changes for this release into that section, leaving an empty `## Unreleased` above it. The CLI tests check the help link against the dated heading.

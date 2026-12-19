@@ -2,30 +2,43 @@ name: Checks
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
 
 permissions:
   contents: read
 
+concurrency:
+  group: checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         python: ["3.11", "3.15"]
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: latest-known
           require-checksums: true
+          enable-cache: true
       - name: Check the lock and install
-        run: uv sync --locked --python "${{ matrix.python }}"
+        env:
+          PYTHON_VERSION: ${{ matrix.python }}
+        run: uv sync --locked --python "$PYTHON_VERSION"
+      - name: Audit locked dependencies
+        if: matrix.python == '3.11'
+        run: uv audit --locked
       - name: Test the locked dependencies
         if: matrix.python != '3.11'
         run: uv run --no-sync pytest -v
@@ -48,3 +61,51 @@ jobs:
           uv pip install --python "$python" --resolution lowest-direct -r pyproject.toml
           uv pip install --python "$python" pytest "markdown-it-py>=3"
           PYTHONPATH=src "$python" -m pytest -v
+
+  workflow-security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install actionlint
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with:
+          tool: actionlint
+      - name: Lint GitHub Actions workflows
+        run: actionlint
+      - name: Audit GitHub Actions workflows with zizmor
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          advanced-security: false
+      - name: Scan for leaked secrets with betterleaks
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/betterleaks.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 --output "$archive" \
+            "https://github.com/betterleaks/betterleaks/releases/download/v2.0.3/betterleaks_2.0.3_linux_x64.tar.gz"
+          echo "08300905d9c526a19712779ba05084a734ed9fdcc633da72a8ec4a708a6ba2ac  ${archive}" | sha256sum --check --strict -
+          extract="$(mktemp -d)"
+          tar -xzf "$archive" -C "$extract" betterleaks
+          config_args=()
+          if [ -f .betterleaks.toml ]; then
+            config_args=(--config .betterleaks.toml)
+          fi
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ]; then
+            "$extract/betterleaks" git . --revision "${BASE_SHA}..${HEAD_SHA}" "${config_args[@]}" --no-banner --redact
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+            "$extract/betterleaks" git . --revision "${BEFORE_SHA}..${GITHUB_SHA}" "${config_args[@]}" --no-banner --redact
+          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            "$extract/betterleaks" git . --revision "HEAD~1..HEAD" "${config_args[@]}" --no-banner --redact
+          else
+            "$extract/betterleaks" fs . "${config_args[@]}" --no-banner --redact
+          fi

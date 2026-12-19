@@ -10,7 +10,7 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Nicolas Schuler" }]
-requires-python = ">=3.11"
+requires-python = ">=3.11.5"
 keywords = ["github", "trending", "cli", "terminal", "developer-tools"]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -71,7 +71,7 @@ testpaths = ["tests"]
 [tool.pyrefly]
 project-includes = ["src", "tests", "docs"]
 search-path = ["src", "."]
-python-version = "3.11.0"
+python-version = "3.11.5"
 preset = "strict"
 infer-with-first-use = false
 
