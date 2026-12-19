@@ -30,7 +30,7 @@ classifiers = [
 dependencies = [
     "beautifulsoup4>=4.12,<5",
     "requests>=2.32,<3",
-    "rich>=14.3.0,<15",
+    "rich>=14.3.0,<16",
 ]
 
 [project.urls]
