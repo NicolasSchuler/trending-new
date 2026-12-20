@@ -10,12 +10,10 @@ from typing import Literal
 Kind = Literal["repository", "developer"]
 TimeRange = Literal["daily", "weekly", "monthly"]
 Source = Literal["github", "bestgithubrepos-trending", "bestgithubrepos-picks"]
-SourceGroup = Literal["github", "bestgithubrepos"]
 EntryKey = tuple[Kind, str]
 
 RANGES: tuple[TimeRange, ...] = ("daily", "weekly", "monthly")
 SOURCES: tuple[Source, ...] = ("github", "bestgithubrepos-trending", "bestgithubrepos-picks")
-SOURCE_GROUPS: tuple[SourceGroup, ...] = ("github", "bestgithubrepos")
 MAX_SQLITE_INTEGER = (1 << 63) - 1
 """Largest count the history can store or accept as a query limit."""
 
@@ -80,6 +78,8 @@ class Entry:
             Always None for repositories.
         language_color: The colour for `language` as `#rrggbb`, or None when unknown.
         first_seen_at: When the entry was recorded as seen. None for freshly fetched entries.
+        source: The upstream listing the entry was first found on. None for entries that
+            were built without a page, and for history recorded before sources were stored.
     """
 
     kind: Kind
@@ -93,9 +93,12 @@ class Entry:
     popular_repo: str | None = None
     language_color: str | None = None
     first_seen_at: datetime | None = None
+    source: Source | None = None
 
     def __post_init__(self) -> None:
         """Ensure that names, links, and kind-specific data agree."""
+        if self.source is not None and self.source not in SOURCES:
+            raise ValueError("Unknown source.")
         if not valid_identifier(self.kind, self.identifier) or self.url != github_url(
             self.identifier
         ):

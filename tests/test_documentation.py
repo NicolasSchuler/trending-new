@@ -19,7 +19,6 @@ from trending_new import arguments, render
 _ROOT = Path(__file__).resolve().parents[1]
 _USER_PAGES = (
     _ROOT / "README.md",
-    _ROOT / "llm.txt",
     _ROOT / "llms.txt",
     *sorted((_ROOT / "docs").glob("*.md")),
 )

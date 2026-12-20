@@ -50,7 +50,7 @@ Before editing code for changes touching multiple modules, public APIs, CLI/JSON
 
 ## Documentation & Presentation
 
-- Update Google-style docstrings, `ARCHITECTURE.md`, `CHANGELOG.md` (`## Unreleased`), and user docs (`README.md`, `docs/*.md`, `llms.txt`, `llm.txt`) in the same change whenever public interfaces, boundaries, output, or CLI/JSON behaviour change.
+- Update Google-style docstrings, `ARCHITECTURE.md`, `CHANGELOG.md` (`## Unreleased`), and user docs (`README.md`, `docs/*.md`, `llms.txt`) in the same change whenever public interfaces, boundaries, output, or CLI/JSON behaviour change.
 - Option text lives only in `src/trending_new/arguments.py` (`_OPTIONS`, `_DESCRIPTIONS`, `_EPILOGS`); never restate defaults or paste `--help` in docs.
 - In user-facing docs, use British spelling (`colour`, `licence` as a noun), the serial comma, and "lists" for daily/weekly/monthly (except JSON `trending_range`). Do not rename heading anchors listed in `CONTRIBUTING.md` without updating every caller.
 - Redraw `docs/demo.svg` via `just demo` after changing terminal output or upgrading `rich` (first verify invented owners in `docs/demo.py` still do not exist on GitHub).

@@ -489,6 +489,29 @@ class ParseBestGitHubReposPicksTests(unittest.TestCase):
             "acme/rocket-engine",
         )
 
+    def test_every_parsed_entry_carries_the_source_of_its_page(self):
+        pages = (
+            ("repositories", Page("repository", "daily")),
+            ("developers", Page("developer", "daily")),
+            (
+                "bestgithubrepos_trending",
+                Page("repository", "weekly", source="bestgithubrepos-trending"),
+            ),
+            (
+                "bestgithubrepos_developers",
+                Page("developer", "weekly", source="bestgithubrepos-trending"),
+            ),
+            (
+                "bestgithubrepos_picks",
+                Page("repository", "monthly", source="bestgithubrepos-picks"),
+            ),
+        )
+        for fixture, page in pages:
+            with self.subTest(page=page):
+                entries = parsing.parse_page(str(saved_page(fixture)), page)
+                self.assertTrue(entries)
+                self.assertEqual({entry.source for entry in entries}, {page.source})
+
 
 if __name__ == "__main__":
     unittest.main()

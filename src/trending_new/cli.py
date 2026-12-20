@@ -36,7 +36,10 @@ def _write_result(result: application.FetchResult, *, as_json: bool, reveal: boo
         return
     console = render.make_console()
     if result.batches:
-        motion.print_result(console, render.fetched_view(result.batches), reveal=reveal)
+        view = render.fetched_view(
+            result.batches, also_listed=result.also_listed, withheld=result.withheld
+        )
+        motion.print_result(console, view, reveal=reveal)
     else:
         console.print(render.nothing_new_line(result.pages, result.checked, result.last_new))
     console.file.flush()
@@ -64,6 +67,13 @@ def _run_fetch(command: FetchCommand) -> int:
                 request.pages, on_done=progress.page_done, on_retry=progress.retrying
             )
         result = application.show_new_entries(database, request, fetched, write)
+    if command.as_json and result.withheld:
+        # The listing says this in its summary; an array cannot.
+        print(
+            f"{result.withheld} more new {render.kind_noun(request.kind, result.withheld)} "
+            "not shown because of --limit.",
+            file=sys.stderr,
+        )
     if command.open_entries and result.batches:
         multiple_ranges = len({page.time_range for page in request.pages}) > 1
         picker.open_entries(picker.select_entries(result.entries, with_range=multiple_ranges))

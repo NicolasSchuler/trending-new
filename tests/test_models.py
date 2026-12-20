@@ -42,6 +42,15 @@ class ModelTests(unittest.TestCase):
             )
         with self.assertRaises(ValueError):
             developer("alice", popular_repo="not-a-repository")
+        with self.assertRaises(ValueError):
+            replace(
+                repository("a/b"),
+                source="reddit",  # pyrefly: ignore[bad-argument-type] - runtime test
+            )
+        self.assertEqual(
+            replace(developer("alice"), source="bestgithubrepos-trending").source,
+            "bestgithubrepos-trending",
+        )
 
     def test_page_rejects_empty_or_inapplicable_filters(self):
         with self.assertRaises(ValueError):

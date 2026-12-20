@@ -1,13 +1,13 @@
 """Command grammar, help text, and conversion to typed commands."""
 
 import argparse
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from trending_new import PROJECT_URL, __version__, motion
 from trending_new.application import FetchFilters, FetchRequest, plan_fetch
-from trending_new.models import MAX_SQLITE_INTEGER, RANGES, SOURCE_GROUPS, Kind
+from trending_new.models import MAX_SQLITE_INTEGER, RANGES, Kind, Source
 
 PROGRAM = "trending-new"
 FETCH_COMMANDS = ("all", *RANGES)
@@ -52,6 +52,14 @@ _GROUP_COMMANDS: dict[CommandGroup, tuple[str, ...]] = {
     "forget": ("forget",),
 }
 
+_SOURCE_CHOICES: dict[str, tuple[Source, ...]] = {
+    "github": ("github",),
+    "bestgithubrepos": ("bestgithubrepos-trending", "bestgithubrepos-picks"),
+    "bestgithubrepos-trending": ("bestgithubrepos-trending",),
+    "bestgithubrepos-picks": ("bestgithubrepos-picks",),
+}
+"""The names `--source` accepts and the sources each one stands for."""
+
 
 def _positive_int(value: str) -> int:
     """Convert an option value to a whole number above zero, for argparse."""
@@ -86,12 +94,16 @@ class _Option:
         help: The help text for each command group that accepts the option.
         takes_value: Whether this option consumes one value. Switches store True.
         settings: Further keyword arguments for `ArgumentParser.add_argument`.
+        short: The one-letter form, such as "-l", or None when there is none.
+        defaults: The default value in the command groups that have one.
     """
 
     flag: str
     help: Mapping[CommandGroup, str]
     settings: Mapping[str, Any] = field(default_factory=dict)
     takes_value: bool = True
+    short: str | None = None
+    defaults: Mapping[CommandGroup, Any] = field(default_factory=dict)
 
 
 _JSON_HELP = "print a JSON array instead of the listing"
@@ -107,6 +119,7 @@ _OPTIONS = (
             ),
         },
         {"action": "append", "metavar": "NAME", "type": _filter_value},
+        short="-l",
     ),
     _Option(
         "--spoken-language",
@@ -115,8 +128,14 @@ _OPTIONS = (
     ),
     _Option(
         "--source",
-        {"fetch": "only check this source: github or bestgithubrepos; repeat to combine"},
-        {"action": "append", "metavar": "NAME", "choices": SOURCE_GROUPS},
+        {
+            "fetch": (
+                "only check this source: github, bestgithubrepos (its trending lists and"
+                " curated picks), bestgithubrepos-trending, or bestgithubrepos-picks;"
+                " repeat to combine"
+            )
+        },
+        {"action": "append", "metavar": "NAME", "choices": tuple(_SOURCE_CHOICES)},
     ),
     _Option(
         "--developers",
@@ -126,11 +145,13 @@ _OPTIONS = (
             "forget": "the identifiers are developer logins",
         },
         takes_value=False,
+        short="-d",
     ),
     _Option(
         "--peek",
         {"fetch": "show new entries without recording them, so they stay new"},
         takes_value=False,
+        short="-p",
     ),
     _Option(
         "--open",
@@ -139,6 +160,7 @@ _OPTIONS = (
             "history": "afterwards, pick entries to open in the browser",
         },
         takes_value=False,
+        short="-o",
     ),
     _Option(
         "--json",
@@ -155,12 +177,19 @@ _OPTIONS = (
     ),
     _Option(
         "--limit",
-        {"history": "show at most N entries (default: %(default)s)"},
-        {"metavar": "N", "type": _positive_int, "default": 50},
+        {
+            "fetch": "show and record at most N new entries; the rest stay new",
+            "history": "show at most N entries (default: %(default)s)",
+        },
+        {"metavar": "N", "type": _positive_int},
+        short="-n",
+        defaults={"history": 50},
     ),
 )
 
-_FETCH_USAGE = f"""{PROGRAM} [all | daily | weekly | monthly] [options]
+_SHORT_OPTIONS = {option.short: option for option in _OPTIONS if option.short}
+
+_FETCH_USAGE = f"""{PROGRAM} [all | daily | weekly | monthly ...] [options]
        {PROGRAM} history [options]
        {PROGRAM} forget IDENTIFIER [IDENTIFIER ...]"""
 
@@ -171,7 +200,7 @@ that have not been shown before.
 
 commands:
   all                      check the daily, weekly, and monthly lists (the default)
-  daily, weekly, monthly   check one list
+  daily, weekly, monthly   check one list, or several, as in `{PROGRAM} daily weekly`
   history                  list what was shown before; see `{PROGRAM} history --help`
   forget                   make entries new again; see `{PROGRAM} forget --help`""",
     "history": """\
@@ -189,6 +218,7 @@ _EPILOGS: dict[CommandGroup, str] = {
 examples:
   {PROGRAM}                                 everything you have not been shown yet
   {PROGRAM} daily --language python --open  new Python repositories; pick some to open
+  {PROGRAM} daily weekly --limit 20         the first 20; the rest stay new
   {PROGRAM} --peek --json                   look without recording, as JSON
   {PROGRAM} history --search agent          find something that was shown earlier
   {PROGRAM} forget owner/repo               make a repository new again
@@ -222,6 +252,40 @@ def _group_of(command: str) -> CommandGroup:
     return "fetch"
 
 
+def _takes_next_argument(argument: str) -> bool:
+    """Return whether an option consumes the argument that follows it as its value.
+
+    A long option does when it names, in full or abbreviated, an option with a value and
+    carries none after "=". A group of short options does when it ends in one with a value,
+    as in "-pl"; in "-lrust" the value is attached.
+    """
+    if argument.startswith("--"):
+        return "=" not in argument and any(
+            option.flag.startswith(argument) for option in _OPTIONS if option.takes_value
+        )
+    for position, letter in enumerate(argument[1:], start=1):
+        option = _SHORT_OPTIONS.get(f"-{letter}")
+        if option is None:
+            return False
+        if option.takes_value:
+            return position == len(argument) - 1
+    return False
+
+
+def _words(argv: Sequence[str]) -> Iterator[tuple[int, str]]:
+    """Yield the arguments before "--" that are neither options nor their values."""
+    is_value = False
+    for position, argument in enumerate(argv):
+        if argument == "--":
+            return
+        if is_value:
+            is_value = False
+        elif argument.startswith("-") and argument != "-":
+            is_value = _takes_next_argument(argument)
+        else:
+            yield position, argument
+
+
 def split_command(argv: Sequence[str]) -> tuple[str, list[str]]:
     """Separate the command word from the other arguments.
 
@@ -235,21 +299,21 @@ def split_command(argv: Sequence[str]) -> tuple[str, list[str]]:
     Returns:
         The command, "all" when none is given, and the remaining arguments in order.
     """
-    value_flags = [option.flag for option in _OPTIONS if option.takes_value]
-    is_value = False
-    for position, argument in enumerate(argv):
-        if argument == "--":
-            break
-        if is_value:
-            is_value = False
-        elif argument.startswith("--"):
-            # An abbreviated or full option written without "=" takes the next argument.
-            is_value = "=" not in argument and any(
-                flag.startswith(argument) for flag in value_flags
-            )
-        elif argument in COMMANDS:
+    for position, argument in _words(argv):
+        if argument in COMMANDS:
             return argument, [*argv[:position], *argv[position + 1 :]]
     return "all", list(argv)
+
+
+def _split_lists(command: str, rest: Sequence[str]) -> tuple[list[str], list[str]]:
+    """Take the further list names that follow a fetch command, as in `daily weekly`.
+
+    Returns:
+        Every list named, starting with `command`, and the arguments that remain.
+    """
+    extra = {position: word for position, word in _words(rest) if word in FETCH_COMMANDS}
+    remaining = [argument for position, argument in enumerate(rest) if position not in extra]
+    return [command, *extra.values()], remaining
 
 
 def build_parser(command: str) -> argparse.ArgumentParser:
@@ -283,8 +347,11 @@ def build_parser(command: str) -> argparse.ArgumentParser:
         )
     for option in _OPTIONS:
         if group in option.help:
-            settings = option.settings if option.takes_value else {"action": "store_true"}
-            parser.add_argument(option.flag, help=option.help[group], **settings)
+            names = [option.short, option.flag] if option.short else [option.flag]
+            settings = dict(option.settings) if option.takes_value else {"action": "store_true"}
+            if group in option.defaults:
+                settings["default"] = option.defaults[group]
+            parser.add_argument(*names, help=option.help[group], **settings)
     return parser
 
 
@@ -293,6 +360,22 @@ def _any_of(names: Sequence[str]) -> str:
     if len(names) <= 2:  # noqa: PLR2004 - two names need no comma
         return " or ".join(names)
     return f"{', '.join(names[:-1])}, or {names[-1]}"
+
+
+def _clustered_options(argument: str) -> list[_Option]:
+    """Return the options in a group of short ones such as "-po", up to the first value.
+
+    Letters after an option that takes a value are that value, as in "-lrust".
+    """
+    options: list[_Option] = []
+    for letter in argument[1:]:
+        option = _SHORT_OPTIONS.get(f"-{letter}")
+        if option is None:
+            break
+        options.append(option)
+        if option.takes_value:
+            break
+    return options
 
 
 def _reject_misplaced_options(
@@ -305,38 +388,53 @@ def _reject_misplaced_options(
     for argument in arguments:
         if argument == "--":
             break
-        if not argument.startswith("--"):
+        if argument.startswith("--"):
+            name = argument.split("=", 1)[0]
+            matches = [option for option in _OPTIONS if option.flag.startswith(name)]
+        elif argument.startswith("-"):
+            matches = _clustered_options(argument)
+        else:
             continue
-        name = argument.split("=", 1)[0]
-        matches = [option for option in _OPTIONS if option.flag.startswith(name)]
-        if len(matches) == 1 and group not in matches[0].help:
+        misplaced = [option for option in matches if group not in option.help]
+        if misplaced and (len(matches) == 1 or not argument.startswith("--")):
+            option = misplaced[0]
             commands = [
-                command for accepting in matches[0].help for command in _GROUP_COMMANDS[accepting]
+                command for accepting in option.help for command in _GROUP_COMMANDS[accepting]
             ]
-            parser.error(f"{matches[0].flag} can only be used with {_any_of(commands)}")
+            parser.error(f"{option.flag} can only be used with {_any_of(commands)}")
 
 
 def _build_fetch_command(
     parser: argparse.ArgumentParser,
-    command: str,
+    lists: Sequence[str],
     kind: Kind,
     languages: tuple[str, ...],
     arguments: argparse.Namespace,
 ) -> FetchCommand:
     """Validate fetch-only option combinations and plan the requested pages."""
+    named = list(dict.fromkeys(lists))
+    if "all" in named and len(named) > 1:
+        parser.error('"all" already includes the daily, weekly, and monthly lists')
+    ranges = [period for period in RANGES if "all" in named or period in named]
     if arguments.developers and arguments.spoken_language:
         parser.error("--spoken-language cannot be used with --developers")
-    sources = tuple(arguments.source or SOURCE_GROUPS)
+    chosen = arguments.source or ("github", "bestgithubrepos")
+    sources = tuple(dict.fromkeys(source for name in chosen for source in _SOURCE_CHOICES[name]))
     if arguments.spoken_language and "github" not in sources:
-        parser.error("--spoken-language cannot be used with --source bestgithubrepos")
-    if kind == "developer" and "github" not in sources and command == "daily":
+        parser.error("--spoken-language is only available with --source github")
+    if kind == "developer" and sources == ("bestgithubrepos-picks",):
+        parser.error("--developers cannot be used with --source bestgithubrepos-picks")
+    # "all" leaves out a list that no chosen source publishes; a list asked for by name is
+    # not dropped without saying so.
+    if kind == "developer" and "github" not in sources and "daily" in named:
         parser.error("daily developers are only available with --source github")
     request = plan_fetch(
         kind,
-        [period for period in RANGES if command in ("all", period)],
+        ranges,
         FetchFilters(languages, arguments.spoken_language),
         sources,
         record=not arguments.peek,
+        limit=arguments.limit,
     )
     return FetchCommand(request, as_json=arguments.json, open_entries=arguments.open)
 
@@ -344,7 +442,8 @@ def _build_fetch_command(
 def parse_arguments(argv: Sequence[str]) -> FetchCommand | HistoryCommand | ForgetCommand:
     """Parse the command line.
 
-    Options and positional arguments may be mixed, as in `forget --developers alice`.
+    Options and positional arguments may be mixed, as in `forget --developers alice`, and
+    several lists may be named, as in `daily weekly`.
     Invalid input ends the process through argparse: the usage and the error are printed to
     stderr and the exit status is 2.
 
@@ -356,6 +455,9 @@ def parse_arguments(argv: Sequence[str]) -> FetchCommand | HistoryCommand | Forg
     """
     command, rest = split_command(argv)
     group = _group_of(command)
+    lists = [command]
+    if group == "fetch" and len(rest) < len(argv):
+        lists, rest = _split_lists(command, rest)
     parser = build_parser(command)
     _reject_misplaced_options(parser, group, rest)
     # Older argparse versions lose a leading "--" between the two passes of
@@ -390,4 +492,4 @@ def parse_arguments(argv: Sequence[str]) -> FetchCommand | HistoryCommand | Forg
             as_json=arguments.json,
             open_entries=arguments.open,
         )
-    return _build_fetch_command(parser, command, kind, languages, arguments)
+    return _build_fetch_command(parser, lists, kind, languages, arguments)

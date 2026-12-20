@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Callable
+from dataclasses import replace
 from decimal import Decimal
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -444,6 +445,11 @@ _PAGE_PARSERS: dict[Source, Callable[[BeautifulSoup, Page], list[Entry]]] = {
 
 
 def parse_page(html: str, page: Page) -> list[Entry]:
-    """Interpret one fetched page according to its source and requested entry kind."""
+    """Interpret one fetched page according to its source and requested entry kind.
+
+    Every entry is stamped with the source of the page, so that later output and the history
+    can say where it came from.
+    """
     document = BeautifulSoup(html, "html.parser")
-    return _PAGE_PARSERS[page.source](document, page)
+    entries = _PAGE_PARSERS[page.source](document, page)
+    return [replace(entry, source=page.source) for entry in entries]

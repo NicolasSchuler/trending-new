@@ -20,44 +20,58 @@ The command word can come before or after options. For example, `trending-new --
 
 The following give a usage error (status 2) before a fetch.
 
-- Combining `--json` with `--open`, a language filter with `--developers`, `--spoken-language` with `--source bestgithubrepos`, or `daily --developers` with `--source bestgithubrepos`.
-- Using an option with the wrong command, such as `--limit` on a fetch.
+- Combining `--json` with `--open`, or a language filter with `--developers`.
+- Asking a source for a list it doesn’t publish and naming no other source: `--spoken-language` or `daily --developers` without GitHub Trending, or `--developers` with only the curated picks.
+- Naming `all` together with another list.
+- Using an option with the wrong command, such as `--search` on a fetch.
 - An empty or blank language filter. An empty history search, `--search ""`, matches everything.
-- A history limit outside the integers from 1 to 9223372036854775807.
+- A limit outside the integers from 1 to 9223372036854775807.
 - An unknown command or an unexpected extra argument. After `forget`, names such as `daily` can be identifiers.
 
 ## Reading the output
 
-A check prints a section for each source, list, and language with new entries. Curated picks from Best GitHub Repos show total stars without a gain (`↑`). Here’s one fictional repository on a narrow terminal.
+A check groups new entries by list: daily first, then weekly, then monthly. Here’s one fictional repository on a narrow terminal.
 
 ```text
-GitHub Trending · Daily · all languages
-1 new repository · ★ total · ↑ today
+Daily · 1 new repository ━━━━━━━━━━━━━━━
 
+GitHub Trending ────────────────────────
 orbitlattice/lattice
-● Rust   ★ 18.4k   ↑ 1.3k
+● Rust   ★ 18.4k   ↑ 1.3k / day
 A tiny, fast vector database you can
 embed in any app.
+also weekly
+
+────────────────────────────────────────
+1 new repository
+★ total · ↑ gained
 ```
 
 | Symbol | Meaning |
 |---|---|
 | `●` | Programming language, with a dot in GitHub’s colour when available |
 | `★` | Total stars |
-| `↑` | Stars gained today, this week, or this month, according to the list |
+| `↑` | Stars gained over the list’s period. `/ day`, `/ wk`, or `/ mo` names the list. |
+| `pick` | A curated pick from Best GitHub Repos, which has no gain |
+
+**Lists and sources.** A heavy rule starts each list and counts its new entries. Below it, a lighter rule starts each source: *GitHub Trending*, *Best GitHub Repos trending*, or *Best GitHub Repos picks*. The lighter rule also names a language filter, and counts the entries when the list has more than one source or language.
+
+**Other lists.** An entry appears once, under the first list and source that has it. A line starting with *also* names the other lists it is on. A list name alone means the same source, and a source name alone means the same list. So *also weekly · Best GitHub Repos picks* is on this source’s weekly list and among this list’s picks, while *also weekly Best GitHub Repos picks* is among the weekly picks. Being on several lists is a sign of wider interest.
+
+**Summary.** The last lines count the new entries by list and by source, then explain the symbols. With `--limit`, they also say how many new entries weren’t shown.
 
 **Repositories.** Counts of 1,000 or more are shortened, for example to 18.4k or 3.1m. Missing values leave a gap. A column with no values disappears.
 
-**Developers.** Each entry shows the login, the display name if it differs from the login, and the popular repository if available.
+**Developers.** Each entry shows the login, the display name if it differs from the login, the popular repository if available, and the list, followed by any other lists.
 
-**History.** Entries appear under the day you first saw them, in local time, newest day first. Entries from one run keep their original order. History preserves the original star counts and gains. Since a day can mix lists, gains are labelled `/ day`, `/ wk`, or `/ mo`. The heading says *showing N of M* when more entries match than fit the limit.
+**History.** Entries appear under the day you first saw them, in local time, newest day first. Entries from one run keep their original order. History preserves the original star counts and gains, with the same `/ day`, `/ wk`, `/ mo`, and `pick` labels. Entries recorded before sources were stored have no `pick` label. The heading says *showing N of M* when more entries match than fit the limit.
 
-**Width and links.** Listings and history use up to 100 columns. Descriptions wrap. On narrow screens the legend shortens and repository metrics move below the name for every row. Developer details stack beside or below the login. Names are links in supported terminals.
+**Width and links.** Listings and history use up to 100 columns. Descriptions wrap. On narrow screens the legend shortens, and a repository’s metrics move below its name when the name is too long to sit beside them. Developer details stack beside or below the login. Names are links in supported terminals.
 
 ### Standard output and standard error
 
 - **Standard output** carries results, including the listing or JSON. Pipes and files normally get plain text without colour, bold, or links. See [environment variables](#environment-variables) for overrides.
-- **Standard error** carries progress, retries, the numbered picker, and errors. The progress line ticks off lists, switches to a count above four pages, and counts down to a retry. It disappears before results appear.
+- **Standard error** carries progress, retries, the numbered picker, the note about entries that `--limit` left out of JSON, and errors. The progress line ticks off lists, switches to a count above four pages, and counts down to a retry. It disappears before results appear.
 - Progress needs an interactive standard error stream and is disabled for JSON. Without progress, each retry gets a plain line.
 
 ## Result lines
@@ -91,6 +105,8 @@ trending-new --peek --json
 
 A successful run writes one array to standard output, in listing order for a fetch or newest first for history. An empty array (`[]`) means there are no results. Check the [exit status](#exit-status) before using the data.
 
+With `--limit`, the array holds the first entries only. A line on standard error says how many new entries were left out, and there is none when the array is complete.
+
 **A fetch with `--json` alone records what it prints.** For saved entries, use `trending-new history --json`. The history limit still applies. See [automation](automation.md) for examples.
 
 ### Shared fields
@@ -104,6 +120,7 @@ Every object has the same keys. Each array contains either repositories or devel
 | `url` | The GitHub page URL as a string. |
 | `description` | A repository description or developer display name, as a string. `null` if missing or if the name repeats the login. |
 | `first_seen_at` | The first recorded time as an ISO 8601 string with a UTC offset in history. `null` in a fetch or if the stored time is unreadable. |
+| `source` | Where the entry was found, one of `"github"`, `"bestgithubrepos-trending"`, or `"bestgithubrepos-picks"`. `null` for entries recorded before sources were stored. |
 
 ### Repository details
 
@@ -135,7 +152,8 @@ These fields are `null` for developers. A missing, unreadable, or oversized star
     "trending_range": "daily",
     "popular_repo": null,
     "language_color": "#dea584",
-    "first_seen_at": null
+    "first_seen_at": null,
+    "source": "github"
   }
 ]
 ```
@@ -164,7 +182,8 @@ These fields are `null` for developers. A missing, unreadable, or oversized star
     "trending_range": null,
     "popular_repo": "hushmac/hush",
     "language_color": null,
-    "first_seen_at": "2026-01-01T09:30:00+00:00"
+    "first_seen_at": "2026-01-01T09:30:00+00:00",
+    "source": "github"
   }
 ]
 ```
@@ -173,7 +192,7 @@ These fields are `null` for developers. A missing, unreadable, or oversized star
 
 ### Compatibility
 
-Fields may be added. Renames and removals are announced in the [changelog](../CHANGELOG.md). Version 0.1.0 lacks `language_color` and `first_seen_at` in its JSON. When opened in a newer version, its saved entries have a null `language_color` and its saved developers have their login as `description`.
+Fields may be added. Renames and removals are announced in the [changelog](../CHANGELOG.md). Versions up to 0.2.2 lack `source`, and version 0.1.0 also lacks `language_color` and `first_seen_at` in its JSON. When opened in a newer version, its saved entries have a null `language_color` and its saved developers have their login as `description`.
 
 ## Exit status
 
@@ -231,7 +250,9 @@ To keep a backup when [starting over](install.md#start-with-an-empty-history), c
 
 An entry is new when its name is absent from the local history for its kind. Repository and developer histories are separate. Names match regardless of ASCII case. A new star count, another language filter, or a return to a list doesn’t make an entry new again.
 
-Within a run, the first requested page containing an entry wins. Sources are checked in GitHub Trending, Best GitHub Repos trending, then Best GitHub Repos picks order, each in daily, weekly, then monthly order, with languages in the order you requested. Network completion order doesn’t affect the result.
+Within a run, the first requested page containing an entry wins. Lists are checked in daily, weekly, then monthly order. Within each list, sources follow GitHub Trending, Best GitHub Repos trending, then Best GitHub Repos picks order, or the order of your `--source` options, with languages in the order you requested. Network completion order doesn’t affect the result.
+
+With `--limit`, the first entries in that order are shown and recorded. The others stay new and lead the next check, as long as they’re still listed.
 
 ### Fetching
 

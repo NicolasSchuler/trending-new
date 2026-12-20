@@ -38,6 +38,17 @@ class LabelTests(unittest.TestCase):
         self.assertIn("↑ 100 / wk", picker.picker_labels([entry], with_range=True)[0])
         self.assertNotIn("/ wk", picker.picker_labels([entry], with_range=False)[0])
 
+    def test_a_curated_pick_says_so_in_place_of_its_gain(self):
+        pick = repository("a/b", gained_stars=None, source="bestgithubrepos-picks")
+
+        self.assertEqual(
+            picker.picker_labels([pick], with_range=True),
+            ["a/b  Python  ★ 1k  pick / day  A project."],
+        )
+        self.assertEqual(
+            picker.picker_labels([pick], with_range=False), ["a/b  Python  ★ 1k  pick  A project."]
+        )
+
     def test_columns_that_are_empty_for_every_entry_are_left_out(self):
         entry = repository("a/b", language=None, stars=None, gained_stars=None)
 

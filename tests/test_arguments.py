@@ -33,6 +33,11 @@ class SplitCommandTests(unittest.TestCase):
             (["history", "--search", "forget"], ("history", ["--search", "forget"])),
             (["forget", "--developers", "daily"], ("forget", ["--developers", "daily"])),
             (["--", "daily"], ("all", ["--", "daily"])),
+            (["-l", "daily", "weekly"], ("weekly", ["-l", "daily"])),
+            (["-ldaily", "weekly"], ("weekly", ["-ldaily"])),
+            (["-pl", "daily", "weekly"], ("weekly", ["-pl", "daily"])),
+            (["-n", "5", "history"], ("history", ["-n", "5"])),
+            (["-p", "daily"], ("daily", ["-p"])),
         )
         for arguments, expected in cases:
             with self.subTest(arguments=arguments):
@@ -49,8 +54,13 @@ class CommandTests(unittest.TestCase):
                 sample_values = {"--limit": "5", "--source": "github"}
                 value = sample_values.get(option.flag, "weekly")
                 positionals = ["alice"] if group == "forget" else []
-                for flag in (option.flag, option.flag[:-1]):
-                    forms = [[flag, value], [f"{flag}={value}"]] if option.takes_value else [[flag]]
+                for flag in (option.flag, option.flag[:-1], option.short):
+                    if flag is None:
+                        continue
+                    forms = [[flag]]
+                    if option.takes_value:
+                        joined = f"{flag}={value}" if flag.startswith("--") else f"{flag}{value}"
+                        forms = [[flag, value], [joined]]
                     for options in forms:
                         with self.subTest(command=command, options=options):
                             args = [*options, command, *positionals]
@@ -102,6 +112,68 @@ class CommandTests(unittest.TestCase):
         )
         self.assertFalse(command.request.record)
         self.assertTrue(command.as_json)
+
+    def test_short_options_mean_the_same_as_the_long_ones(self):
+        cases = (
+            (
+                ["daily", "-l", "rust", "-p", "-n", "5"],
+                ["daily", "--language", "rust", "--peek", "--limit", "5"],
+            ),
+            (["-pol", "rust"], ["--peek", "--open", "--language", "rust"]),
+            (["weekly", "-d"], ["weekly", "--developers"]),
+            (["history", "-d", "-o", "-n3"], ["history", "--developers", "--open", "--limit", "3"]),
+            (["forget", "-d", "alice"], ["forget", "--developers", "alice"]),
+        )
+        for short, long in cases:
+            with self.subTest(short=short):
+                self.assertEqual(grammar.parse_arguments(short), grammar.parse_arguments(long))
+
+    def test_several_lists_are_checked_in_daily_weekly_monthly_order(self):
+        def ranges(*arguments: str) -> list[str]:
+            command = grammar.parse_arguments([*arguments, "--source", "github"])
+            if not isinstance(command, grammar.FetchCommand):
+                self.fail("expected a fetch command")
+            return [page.time_range for page in command.request.pages]
+
+        self.assertEqual(ranges("monthly", "daily"), ["daily", "monthly"])
+        self.assertEqual(
+            ranges("--peek", "weekly", "--json", "daily", "weekly"), ["daily", "weekly"]
+        )
+        self.assertEqual(ranges("--language", "weekly", "daily"), ["daily"])
+        self.assertEqual(ranges("all"), ["daily", "weekly", "monthly"])
+        self.assertEqual(ranges(), ["daily", "weekly", "monthly"])
+
+    def test_fetch_limit_is_optional_and_history_keeps_its_default(self):
+        unlimited = grammar.parse_arguments(["daily"])
+        limited = grammar.parse_arguments(["daily", "--limit", "20"])
+        history = grammar.parse_arguments(["history"])
+        if not (
+            isinstance(unlimited, grammar.FetchCommand)
+            and isinstance(limited, grammar.FetchCommand)
+            and isinstance(history, grammar.HistoryCommand)
+        ):
+            self.fail("expected two fetch commands and a history command")
+        self.assertIsNone(unlimited.request.limit)
+        self.assertEqual(limited.request.limit, 20)
+        self.assertEqual(history.limit, 50)
+
+    def test_one_part_of_bestgithubrepos_can_be_chosen(self):
+        def sources(*names: str) -> list[str]:
+            options = [argument for name in names for argument in ("--source", name)]
+            command = grammar.parse_arguments(["daily", *options])
+            if not isinstance(command, grammar.FetchCommand):
+                self.fail("expected a fetch command")
+            return [page.source for page in command.request.pages]
+
+        self.assertEqual(sources("bestgithubrepos-picks"), ["bestgithubrepos-picks"])
+        self.assertEqual(sources("bestgithubrepos-trending"), ["bestgithubrepos-trending"])
+        self.assertEqual(
+            sources("github", "bestgithubrepos-trending"), ["github", "bestgithubrepos-trending"]
+        )
+        self.assertEqual(
+            sources("bestgithubrepos-picks", "bestgithubrepos"),
+            ["bestgithubrepos-picks", "bestgithubrepos-trending"],
+        )
 
     def test_source_option_filters_and_combines_sources(self):
         github_only = grammar.parse_arguments(["daily", "--source", "github"])

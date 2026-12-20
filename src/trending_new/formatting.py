@@ -5,6 +5,8 @@ from trending_new.models import Entry
 STARS_GLYPH = "★"
 GAIN_GLYPH = "↑"
 RANGE_SUFFIXES = {"daily": "day", "weekly": "wk", "monthly": "mo"}
+PICK_TAG = "pick"
+"""Stands where the gain would be for a curated pick, which has no gain."""
 _THOUSAND = 1_000
 
 

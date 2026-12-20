@@ -32,7 +32,7 @@ trending-new daily --peek
 
 Run `trending-new` to check the daily, weekly, and monthly lists across GitHub Trending and Best GitHub Repos and record each new repository once.
 
-![Two runs of trending-new. The first shows three daily repositories and one weekly repository. The second reports “Nothing new” after checking 47 repositories.](https://raw.githubusercontent.com/NicolasSchuler/trending-new/main/docs/demo.svg)
+![Two runs of trending-new. The first lists three daily repositories and one weekly repository, each list under its own rule, and ends with a count for each list. The second reports “Nothing new” after checking 47 repositories.](https://raw.githubusercontent.com/NicolasSchuler/trending-new/main/docs/demo.svg)
 
 *Four of 47 repositories are new. The next check says **Nothing new**. All names are fictional.*
 

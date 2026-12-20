@@ -2,7 +2,8 @@
 
 import json
 import re
-from collections.abc import Callable, Sequence
+from collections import Counter
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from itertools import groupby
@@ -17,12 +18,23 @@ from rich.text import Text
 
 from trending_new.formatting import (
     GAIN_GLYPH,
+    PICK_TAG,
     RANGE_SUFFIXES,
     STARS_GLYPH,
     display_name,
     format_count,
 )
-from trending_new.models import Entry, Kind, Page, Source, github_url
+from trending_new.models import (
+    RANGES,
+    SOURCES,
+    Entry,
+    EntryKey,
+    Kind,
+    Page,
+    Source,
+    TimeRange,
+    github_url,
+)
 
 MAX_WIDTH = 100
 """Widest the output gets, so names and their metrics stay close on wide terminals."""
@@ -30,7 +42,8 @@ MAX_WIDTH = 100
 COLUMN_GAP = "   "
 LANGUAGE_DOT = "●"
 
-RANGE_PERIODS = {"daily": "today", "weekly": "this week", "monthly": "this month"}
+LIST_RULE = "━"
+"""Draws the rule that starts a list, heavier than the one that starts a source."""
 
 _WIDEST_RANGE_SUFFIX = max(len(f" / {suffix}") for suffix in RANGE_SUFFIXES.values())
 _HEX_COLOR = re.compile(r"#[0-9a-f]{6}")
@@ -98,6 +111,15 @@ def _name_style(url: str) -> Style:
     return Style(bold=True, color="cyan", link=url)
 
 
+_LIST_STYLE = Style(bold=True, color="magenta")
+"""Style of a list name, in a colour that neither the names nor the gains use."""
+
+
+def _is_pick(entry: Entry) -> bool:
+    """Return whether the entry is a curated pick, which is listed without a gain."""
+    return entry.source == "bestgithubrepos-picks" and entry.gained_stars is None
+
+
 def _language_style(color: str | None) -> Style:
     """Return the style of a language dot: GitHub's colour when it is a valid `#rrggbb`."""
     if color and _HEX_COLOR.fullmatch(color):
@@ -114,6 +136,12 @@ class RepositoryColumns:
     stars: int
     gain: int
     has_suffix: bool
+    has_pick: bool = False
+
+    @property
+    def gain_cell(self) -> int:
+        """Width of the gain cell before any range: a gain with its glyph, or the pick tag."""
+        return max(self.gain + 2 if self.gain else 0, len(PICK_TAG) if self.has_pick else 0)
 
     @classmethod
     def measure(cls, entries: Sequence[Entry], *, with_range: bool = False) -> "RepositoryColumns":
@@ -129,7 +157,10 @@ class RepositoryColumns:
                 default=0,
             ),
             has_suffix=with_range
-            and any(e.gained_stars is not None and e.trending_range for e in entries),
+            and any(
+                (e.gained_stars is not None or _is_pick(e)) and e.trending_range for e in entries
+            ),
+            has_pick=any(_is_pick(e) for e in entries),
         )
 
 
@@ -137,15 +168,16 @@ class EntryList:
     """Repositories as a list: name and metrics on one line, the description beneath.
 
     The metrics are the language with GitHub's colour dot, the total stars, and the stars
-    gained. They are padded to shared widths so they line up across entries, and sit at the
-    right edge when every name fits beside them; otherwise they move to their own line.
+    gained. A curated pick has no gain and says "pick" in its place. The metrics are padded
+    to shared widths so they line up across entries. They sit at the right edge of each row
+    whose name fits beside them; a row with a longer name has them on a line of their own.
     Columns that no entry has a value for are left out.
 
     Args:
         entries: The repositories to list.
-        with_range: Whether each gain names its range, as in "↑ 1.2k / wk". Use it when the
-            entries come from different ranges.
+        with_range: Whether each gain names its range, as in "↑ 1.2k / wk".
         columns: Optional measurements shared by the sections of a listing.
+        notes: A dimmed line to add below an entry, by entry key.
     """
 
     def __init__(
@@ -154,10 +186,12 @@ class EntryList:
         *,
         with_range: bool = False,
         columns: RepositoryColumns | None = None,
+        notes: Mapping[EntryKey, str] | None = None,
     ) -> None:
         """Reuse the listing's measurements or size a standalone list."""
         self.entries = entries
         self.columns = columns or RepositoryColumns.measure(entries, with_range=with_range)
+        self.notes = notes or {}
 
     def _metrics(self, entry: Entry) -> Text:
         """Build the padded language, stars, and gain cells of one entry."""
@@ -176,20 +210,18 @@ class EntryList:
                 cell.append(format_count(entry.stars).rjust(self.columns.stars), style="dim")
             cell.align("left", self.columns.stars + 2)
             cells.append(cell)
-        if self.columns.gain:
+        width = self.columns.gain_cell
+        if width:
             cell = Text()
             if entry.gained_stars is not None:
                 cell.append(f"{GAIN_GLYPH} ", style="green")
-                cell.append(
-                    format_count(entry.gained_stars).rjust(self.columns.gain), style="bold green"
-                )
-                suffix = RANGE_SUFFIXES.get(entry.trending_range or "", "")
-                if self.columns.has_suffix and suffix:
-                    cell.append(f" / {suffix}", style="dim")
-            cell.align(
-                "left",
-                self.columns.gain + 2 + (_WIDEST_RANGE_SUFFIX if self.columns.has_suffix else 0),
-            )
+                cell.append(format_count(entry.gained_stars).rjust(width - 2), style="bold green")
+            elif _is_pick(entry):
+                cell.append(PICK_TAG.rjust(width), style="dim")
+            suffix = RANGE_SUFFIXES.get(entry.trending_range or "", "")
+            if cell.plain and self.columns.has_suffix and suffix:
+                cell.append(f" / {suffix}", style="dim")
+            cell.align("left", width + (_WIDEST_RANGE_SUFFIX if self.columns.has_suffix else 0))
             cells.append(cell)
         return Text(COLUMN_GAP).join(cells)
 
@@ -203,15 +235,20 @@ class EntryList:
             metrics = self._metrics(entry)
             if not metrics.plain.strip():
                 yield name
-            elif self.columns.name + len(COLUMN_GAP) + metrics.cell_len <= width:
+            elif name.cell_len + len(COLUMN_GAP) + metrics.cell_len <= width:
                 padding = " " * (width - name.cell_len - metrics.cell_len)
-                yield Text.assemble(name, padding, metrics, no_wrap=True)
+                row = Text.assemble(name, padding, metrics, no_wrap=True)
+                # The last cell is padded to the widest range, which only matters between cells.
+                row.rstrip()
+                yield row
             else:
                 yield name
                 metrics.rstrip()
                 yield metrics
             if entry.description:
                 yield Text(entry.description)
+            if entry.key in self.notes:
+                yield Text(self.notes[entry.key], style="dim")
 
 
 @dataclass(frozen=True)
@@ -221,26 +258,41 @@ class DeveloperColumns:
     login: int
     name: int
     repository: int
+    note: int = 0
 
     @classmethod
-    def measure(cls, entries: Sequence[Entry]) -> "DeveloperColumns":
+    def measure(
+        cls, entries: Sequence[Entry], notes: Mapping[EntryKey, str] | None = None
+    ) -> "DeveloperColumns":
         """Size each column for the widest displayed value."""
         return cls(
             login=max((cell_len(e.identifier) for e in entries), default=0),
             name=max((cell_len(display_name(e)) for e in entries), default=0),
             repository=max((cell_len(e.popular_repo or "") for e in entries), default=0),
+            note=max((cell_len((notes or {}).get(e.key, "")) for e in entries), default=0),
         )
 
 
 class DeveloperList:
-    """Display developers side by side or stack the details when space is limited."""
+    """Display developers side by side or stack the details when space is limited.
+
+    Args:
+        entries: The developers to list.
+        columns: Optional measurements shared by the sections of a listing.
+        notes: A dimmed remark to add after a developer's details, by entry key.
+    """
 
     def __init__(
-        self, entries: Sequence[Entry], *, columns: DeveloperColumns | None = None
+        self,
+        entries: Sequence[Entry],
+        *,
+        columns: DeveloperColumns | None = None,
+        notes: Mapping[EntryKey, str] | None = None,
     ) -> None:
         """Reuse the listing's measurements or size a standalone list."""
         self.entries = entries
-        self.columns = columns or DeveloperColumns.measure(entries)
+        self.notes = notes or {}
+        self.columns = columns or DeveloperColumns.measure(entries, self.notes)
 
     def _details(self, entry: Entry) -> list[Text]:
         """Keep an empty cell when another entry needs that column."""
@@ -253,6 +305,8 @@ class DeveloperList:
                 link = github_url(entry.popular_repo)
                 repository.append(entry.popular_repo, style=Style(dim=True, link=link))
             details.append(repository)
+        if self.columns.note:
+            details.append(Text(self.notes.get(entry.key, ""), style="dim"))
         return details
 
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
@@ -265,7 +319,7 @@ class DeveloperList:
                 yield Text(entry.identifier, style=_name_style(entry.url))
                 yield from (detail for detail in self._details(entry) if detail.plain)
             return
-        widths = [width for width in (columns.name, columns.repository) if width]
+        widths = [width for width in (columns.name, columns.repository, columns.note) if width]
         beside = columns.login + sum(widths) + len(COLUMN_GAP) * len(widths) <= options.max_width
         grid = Table.grid(padding=(0, len(COLUMN_GAP)))
         grid.add_column(no_wrap=True, min_width=columns.login)
@@ -299,21 +353,23 @@ class _FirstThatFits:
 
 
 def _columns(
-    kind: Kind, entries: Sequence[Entry], *, with_range: bool
+    kind: Kind, entries: Sequence[Entry], notes: Mapping[EntryKey, str] | None = None
 ) -> RepositoryColumns | DeveloperColumns:
     """Measure once across every group in the output."""
     if kind == "developer":
-        return DeveloperColumns.measure(entries)
-    return RepositoryColumns.measure(entries, with_range=with_range)
+        return DeveloperColumns.measure(entries, notes)
+    return RepositoryColumns.measure(entries, with_range=True)
 
 
 def _listing(
-    entries: Sequence[Entry], columns: RepositoryColumns | DeveloperColumns
+    entries: Sequence[Entry],
+    columns: RepositoryColumns | DeveloperColumns,
+    notes: Mapping[EntryKey, str] | None = None,
 ) -> RenderableType:
     """Reuse the shared measurements for one section."""
     if isinstance(columns, DeveloperColumns):
-        return DeveloperList(entries, columns=columns)
-    return EntryList(entries, columns=columns)
+        return DeveloperList(entries, columns=columns, notes=notes)
+    return EntryList(entries, columns=columns, notes=notes)
 
 
 def _heading(title: str, subtitle: str, short_subtitle: str) -> list[RenderableType]:
@@ -328,75 +384,161 @@ def _heading(title: str, subtitle: str, short_subtitle: str) -> list[RenderableT
     return [Text(title, style="bold"), subtitles, Text()]
 
 
-def _github_heading(page: Page, count: str) -> tuple[str, str, str]:
-    """Build title, subtitle, and short subtitle for a GitHub Trending section."""
-    if page.kind == "developer":
-        return f"GitHub Trending Developers · {page.time_range.title()}", count, count
-    title = f"GitHub Trending · {page.time_range.title()} · {page.language or 'all languages'}"
-    if page.spoken_language:
-        title += f" · spoken language {page.spoken_language}"
-    period = RANGE_PERIODS[page.time_range]
-    subtitle = f"{count} · {STARS_GLYPH} total stars · {GAIN_GLYPH} gained {period}"
-    short_subtitle = f"{count} · {STARS_GLYPH} total · {GAIN_GLYPH} {period}"
-    return title, subtitle, short_subtitle
-
-
-def _bgr_trending_heading(page: Page, count: str) -> tuple[str, str, str]:
-    """Build title, subtitle, and short subtitle for a Best GitHub Repos trending section."""
-    if page.kind == "developer":
-        return f"Best GitHub Repos Developers · {page.time_range.title()}", count, count
-    title = (
-        f"Best GitHub Repos · Trending · {page.time_range.title()} · "
-        f"{page.language or 'all languages'}"
-    )
-    period = RANGE_PERIODS[page.time_range]
-    subtitle = f"{count} · {STARS_GLYPH} total stars · {GAIN_GLYPH} gained {period}"
-    short_subtitle = f"{count} · {STARS_GLYPH} total · {GAIN_GLYPH} {period}"
-    return title, subtitle, short_subtitle
-
-
-def _bgr_picks_heading(page: Page, count: str) -> tuple[str, str, str]:
-    """Build title, subtitle, and short subtitle for a Best GitHub Repos picks section."""
-    title = (
-        f"Best GitHub Repos · Picks · {page.time_range.title()} · "
-        f"{page.language or 'all languages'}"
-    )
-    return title, f"{count} · {STARS_GLYPH} total stars", f"{count} · {STARS_GLYPH} total"
-
-
-_SECTION_HEADINGS: dict[Source, Callable[[Page, str], tuple[str, str, str]]] = {
-    "github": _github_heading,
-    "bestgithubrepos-trending": _bgr_trending_heading,
-    "bestgithubrepos-picks": _bgr_picks_heading,
+_SOURCE_NAMES: dict[Source, str] = {
+    "github": "GitHub Trending",
+    "bestgithubrepos-trending": "Best GitHub Repos trending",
+    "bestgithubrepos-picks": "Best GitHub Repos picks",
 }
+"""What each source is called in section headings, notes, and the closing summary."""
 
 
-def fetched_view(batches: Sequence[tuple[Page, Sequence[Entry]]]) -> RenderableType:
-    """Build the output of a fetch: one headed section per page that has new entries.
+def _list_rule(time_range: TimeRange, kind: Kind, count: int) -> Rule:
+    """Start a list with its name, which stands out, and how many new entries it has."""
+    title = Text.assemble(
+        (time_range.title(), _LIST_STYLE), f" · {count} new {kind_noun(kind, count)}"
+    )
+    return Rule(title, characters=LIST_RULE, align="left", style=_LIST_STYLE)
 
-    Each section names its source, range, and filters, counts its entries, and explains the
-    star glyphs for that range, so the gains carry no range of their own. The explanation is
-    shortened when it would not fit on one line.
+
+def _source_rule(page: Page, count: int | None) -> Rule:
+    """Start the entries of one page with its source and filters.
 
     Args:
-        batches: The pages with their new entries, in display order.
+        page: The page the entries come from.
+        count: How many entries follow, or None when the list rule above already says so.
+    """
+    title = Text(_SOURCE_NAMES[page.source], style="bold")
+    if page.language:
+        title.append(f" · {page.language}", style="not bold")
+    if page.spoken_language:
+        title.append(f" · spoken language {page.spoken_language}", style="not bold")
+    if count is not None:
+        title.append(f" · {count} new", style="not bold dim")
+    return Rule(title, align="left", style="dim")
+
+
+def _also_note(page: Page, others: Sequence[Page]) -> str:
+    """Say which other lists an entry shown under `page` is on as well.
+
+    Each other list is named by what sets it apart from `page`: its range alone when the
+    source is the same, its source alone when the range is the same, and both otherwise.
+    So "also weekly · Best GitHub Repos picks" means this source's weekly list and the picks
+    for this range, while "also weekly Best GitHub Repos picks" means the weekly picks.
 
     Returns:
-        The sections, separated by blank lines and limited to `MAX_WIDTH` columns.
+        The remark, or an empty string when the other pages differ from `page` only in
+        their language filter.
+    """
+    lists = {(other.time_range, other.source) for other in others}
+    labels: list[str] = []
+    for period in RANGES:
+        for source in SOURCES:
+            if (period, source) not in lists or (period, source) == (page.time_range, page.source):
+                continue
+            words: list[str] = [period] if period != page.time_range else []
+            if source != page.source:
+                words.append(_SOURCE_NAMES[source])
+            labels.append(" ".join(words))
+    return f"also {' · '.join(labels)}" if labels else ""
+
+
+def _summary(
+    batches: Sequence[tuple[Page, Sequence[Entry]]], withheld: int
+) -> list[RenderableType]:
+    """Close a fetch with what was found where, and the legend of the glyphs.
+
+    The summary comes last because a long listing leaves the reader at its end.
+    """
+    kind = batches[0][0].kind
+    by_range: Counter[str] = Counter()
+    by_source: Counter[Source] = Counter()
+    for page, entries in batches:
+        by_range[page.time_range] += len(entries)
+        by_source[page.source] += len(entries)
+    shown = sum(by_range.values())
+    total = shown + withheld
+    counted = f"{shown} of {total} new" if withheld else f"{shown} new"
+    lists = [f"{period} {by_range[period]}" for period in RANGES if by_range[period]]
+    lines: list[RenderableType] = [
+        _status_line(f"{counted} {kind_noun(kind, total)}", lists if len(lists) > 1 else [])
+    ]
+    if withheld:
+        lines.append(Text(f"{withheld} more not shown · they stay new", style="dim"))
+    if len(by_source) > 1:
+        names = [
+            f"{_SOURCE_NAMES[source]} {by_source[source]}"
+            for source in SOURCES
+            if by_source[source]
+        ]
+        lines.append(Text(" · ".join(names), style="dim"))
+    if kind == "repository":
+        shown_entries = [entry for _, entries in batches for entry in entries]
+        legend: list[tuple[str, str]] = []
+        if any(entry.stars is not None for entry in shown_entries):
+            legend.append((f"{STARS_GLYPH} total stars", f"{STARS_GLYPH} total"))
+        if any(entry.gained_stars is not None for entry in shown_entries):
+            legend.append((f"{GAIN_GLYPH} gained in the list's period", f"{GAIN_GLYPH} gained"))
+        if any(_is_pick(entry) for entry in shown_entries):
+            legend.append((f"{PICK_TAG}: curated, no gain", f"{PICK_TAG}: curated"))
+        if legend:
+            full, short = (" · ".join(parts) for parts in zip(*legend, strict=True))
+            lines.append(_FirstThatFits(Text(full, style="dim"), Text(short, style="dim")))
+    return [Text(), Rule(style="dim"), *lines]
+
+
+def fetched_view(
+    batches: Sequence[tuple[Page, Sequence[Entry]]],
+    *,
+    also_listed: Mapping[EntryKey, Sequence[Page]] | None = None,
+    withheld: int = 0,
+) -> RenderableType:
+    """Build the output of a fetch: the new entries by list, then by source, and a summary.
+
+    Each list starts with a heavy rule that names it and counts its new entries. Under it,
+    every page with new entries starts with a lighter rule that names its source and
+    filters. Rows repeat the list, so a row says where it comes from even when its headings
+    have scrolled away: a repository after its gain, a developer after its details. An
+    entry that sits on further lists says so, a repository below its description and a
+    developer beside its list. The summary at the end counts the new entries by list and by
+    source and explains the glyphs once.
+
+    Args:
+        batches: The pages with their new entries, in display order. The pages of one list
+            must follow each other, as `application.plan_fetch` orders them; a list whose
+            pages are apart gets a rule for each run of them.
+        also_listed: For entries that sit on several pages, the pages after the one they are
+            shown under.
+        withheld: How many new entries a limit left out.
+
+    Returns:
+        The listing, limited to `MAX_WIDTH` columns, or nothing when `batches` is empty.
     """
     if not batches:
         return Group()
-    shown = [entry for _, entries in batches for entry in entries]
-    columns = _columns(batches[0][0].kind, shown, with_range=False)
-    sections: list[RenderableType] = []
+    kind = batches[0][0].kind
+    notes: dict[EntryKey, str] = {}
     for page, entries in batches:
-        if sections:
-            sections.append(Text())
-        count = f"{len(entries)} new {kind_noun(page.kind, len(entries))}"
-        title, subtitle, short_subtitle = _SECTION_HEADINGS[page.source](page, count)
-        sections.extend(_heading(title, subtitle, short_subtitle))
-        sections.append(_listing(entries, columns))
-    return Constrain(Group(*sections), MAX_WIDTH)
+        for entry in entries:
+            also = _also_note(page, (also_listed or {}).get(entry.key, ()))
+            # A developer has no gain to carry the list, so the note names it.
+            labels = [page.time_range, also] if kind == "developer" else [also]
+            note = " · ".join(label for label in labels if label)
+            if note:
+                notes[entry.key] = note
+    shown = [entry for _, entries in batches for entry in entries]
+    columns = _columns(kind, shown, notes)
+    parts: list[RenderableType] = []
+    for time_range, group in groupby(batches, key=lambda batch: batch[0].time_range):
+        sections = list(group)
+        if parts:
+            parts.extend([Text(), Text()])
+        parts.append(_list_rule(time_range, kind, sum(len(entries) for _, entries in sections)))
+        for page, entries in sections:
+            parts.append(Text())
+            parts.append(_source_rule(page, len(entries) if len(sections) > 1 else None))
+            parts.append(_listing(entries, columns, notes))
+    parts.extend(_summary(batches, withheld))
+    return Constrain(Group(*parts), MAX_WIDTH)
 
 
 def history_view(
@@ -426,7 +568,7 @@ def history_view(
     def local_day(entry: Entry) -> date | None:
         return entry.first_seen_at.astimezone().date() if entry.first_seen_at else None
 
-    columns = _columns(kind, entries, with_range=True)
+    columns = _columns(kind, entries)
     for index, (day, group) in enumerate(groupby(entries, key=local_day)):
         if index:
             parts.append(Text())
@@ -510,6 +652,7 @@ def json_text(entries: Sequence[Entry]) -> str:
             "popular_repo": entry.popular_repo,
             "language_color": entry.language_color,
             "first_seen_at": entry.first_seen_at.isoformat() if entry.first_seen_at else None,
+            "source": entry.source,
         }
         for entry in entries
     ]

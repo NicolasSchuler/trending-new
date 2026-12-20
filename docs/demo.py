@@ -85,6 +85,8 @@ def write_svg(path: Path) -> None:
         for page in pages
         if (found := [entry for entry in DEMO if entry.trending_range == page.time_range])
     ]
+    # The first repository is on the weekly list as well, so the picture shows that note.
+    also_listed = {DEMO[0].key: (pages[1],)}
     # Empty environment so TERM=dumb or COLUMNS on the caller's machine cannot override width.
     console = Console(
         record=True,
@@ -100,7 +102,7 @@ def write_svg(path: Path) -> None:
     now = datetime(2026, 1, 1, tzinfo=UTC)
     scene = Group(
         prompt,
-        render.fetched_view(batches),
+        render.fetched_view(batches, also_listed=also_listed),
         "",
         prompt,
         render.nothing_new_line(pages, CHECKED, now - timedelta(seconds=30), now=now),

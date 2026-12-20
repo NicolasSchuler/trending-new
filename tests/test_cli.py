@@ -150,12 +150,30 @@ class FetchCommandTests(CliTestCase):
             [Page("repository", r) for r in ("daily", "weekly", "monthly")],
         )
         lines = first.stdout.splitlines()
-        self.assertEqual(lines[0], "GitHub Trending · Daily · all languages")
-        self.assertEqual(lines[1], "1 new repository · ★ total stars · ↑ gained today")
-        self.assertIn("GitHub Trending · Weekly · all languages", lines)
-        self.assertIn("1 new repository · ★ total stars · ↑ gained this month", lines)
-        self.assertIn("Best GitHub Repos · Trending · Daily · all languages", lines)
-        self.assertIn("Best GitHub Repos · Picks · Daily · all languages", lines)
+        headings = [line.rstrip("━─ ") for line in lines if line.endswith(("━", "─"))]
+        self.assertEqual(
+            headings,
+            [
+                "Daily · 3 new repositories",
+                "GitHub Trending · 1 new",
+                "Best GitHub Repos trending · 1 new",
+                "Best GitHub Repos picks · 1 new",
+                "Weekly · 1 new repository",
+                "GitHub Trending",
+                "Monthly · 1 new repository",
+                "GitHub Trending",
+                "",
+            ],
+        )
+        self.assertIn("also Best GitHub Repos trending · weekly · monthly", lines)
+        self.assertEqual(
+            lines[-3:],
+            [
+                "5 new repositories · daily 3 · weekly 1 · monthly 1",
+                "GitHub Trending 3 · Best GitHub Repos trending 1 · Best GitHub Repos picks 1",
+                "★ total stars · ↑ gained in the list's period",
+            ],
+        )
         expected_ids = {
             "owner/shared",
             "owner/weekly",
@@ -192,8 +210,13 @@ class FetchCommandTests(CliTestCase):
                 Page("repository", "daily", source="bestgithubrepos-picks"),
             ],
         )
-        self.assertIn("Best GitHub Repos · Trending · Daily · all languages", bgr.stdout)
-        self.assertIn("Best GitHub Repos · Picks · Daily · all languages", bgr.stdout)
+        self.assertIn("Best GitHub Repos trending · 1 new ─", bgr.stdout)
+        self.assertIn("Best GitHub Repos picks · 1 new ─", bgr.stdout)
+
+        requested.clear()
+        picks = self.run_cli("daily", "--source", "bestgithubrepos-picks", "--peek", pages=pages)
+        self.assertEqual(picks.status, 0)
+        self.assertEqual(requested, [Page("repository", "daily", source="bestgithubrepos-picks")])
 
     def test_one_range_is_fetched_per_language_with_the_spoken_language(self):
         requested: list[Page] = []
@@ -212,8 +235,8 @@ class FetchCommandTests(CliTestCase):
                 Page("repository", "daily", "rust", "en"),
             ],
         )
-        self.assertIn("GitHub Trending · Daily · python · spoken language en", result.stdout)
-        self.assertIn("GitHub Trending · Daily · rust · spoken language en", result.stdout)
+        self.assertIn("GitHub Trending · python · spoken language en · 1 new ─", result.stdout)
+        self.assertIn("GitHub Trending · rust · spoken language en · 1 new ─", result.stdout)
 
     def test_developers_are_tracked_separately_from_repositories(self):
         self.record(repository("alice/project"))
@@ -222,11 +245,10 @@ class FetchCommandTests(CliTestCase):
             "weekly", "--developers", pages=lambda page: [developer("alice", "Alice A.")]
         )
 
-        self.assertEqual(
-            result.stdout.splitlines()[:2],
-            ["GitHub Trending Developers · Weekly", "1 new developer"],
-        )
+        lines = result.stdout.splitlines()
+        self.assertTrue(lines[0].startswith("Weekly · 1 new developer ━"), lines[0])
         self.assertIn("Alice A.", result.stdout)
+        self.assertEqual(lines[-1], "1 new developer")
 
     def test_nothing_trending_is_not_reported_as_nothing_new(self):
         result = self.run_cli("daily", "--language", "cobol", pages=lambda page: [])
@@ -285,6 +307,74 @@ class FetchCommandTests(CliTestCase):
         self.assertEqual(record["gained_stars"], 100)
         self.assertEqual(second.stdout, "[]\n")
         self.assertEqual(self.seen_identifiers(), {"owner/project"})
+
+    def test_limit_shows_and_records_only_the_first_entries_and_says_what_remains(self):
+        def pages(page: Page) -> list[Entry]:
+            return [repository(f"owner/{page.time_range}-{number}") for number in range(3)]
+
+        first = self.run_cli("daily", "weekly", "--source", "github", "-n", "4", pages=pages)
+        second = self.run_cli("daily", "weekly", "--source", "github", "--json", pages=pages)
+
+        lines = first.stdout.splitlines()
+        self.assertTrue(lines[0].startswith("Daily · 3 new repositories ━"), lines[0])
+        self.assertIn("4 of 6 new repositories · daily 3 · weekly 1", lines)
+        self.assertIn("2 more not shown · they stay new", lines)
+        self.assertNotIn("owner/weekly-1", first.stdout)
+        self.assertEqual((first.stderr, second.stderr), ("", ""))
+        self.assertEqual(
+            [record["identifier"] for record in json.loads(second.stdout)],
+            ["owner/weekly-1", "owner/weekly-2"],
+        )
+
+    def test_json_with_a_limit_says_on_stderr_that_entries_were_left_out(self):
+        def pages(page: Page) -> list[Entry]:
+            return [repository(f"owner/{number}") for number in range(3)]
+
+        result = self.run_cli("daily", "--source", "github", "--json", "-n", "2", pages=pages)
+        rest = self.run_cli("daily", "--source", "github", "--json", "-n", "2", pages=pages)
+
+        self.assertEqual(result.status, 0)
+        self.assertEqual(len(json.loads(result.stdout)), 2)
+        self.assertEqual(result.stderr, "1 more new repository not shown because of --limit.\n")
+        self.assertEqual((len(json.loads(rest.stdout)), rest.stderr), (1, ""))
+
+    def test_all_developers_skip_the_daily_list_that_bestgithubrepos_lacks(self):
+        requested: list[Page] = []
+
+        def pages(page: Page) -> list[Entry]:
+            requested.append(page)
+            return [developer("alice")]
+
+        result = self.run_cli("--developers", "--source", "bestgithubrepos", "--peek", pages=pages)
+
+        self.assertEqual((result.status, result.stderr), (0, ""))
+        self.assertCountEqual(
+            requested,
+            [
+                Page("developer", period, source="bestgithubrepos-trending")
+                for period in ("weekly", "monthly")
+            ],
+        )
+
+    def test_the_source_of_an_entry_survives_json_history_and_the_listing(self):
+        def pages(page: Page) -> list[Entry]:
+            gained = None if page.source == "bestgithubrepos-picks" else 100
+            name = f"owner/{page.source}"
+            return [
+                repository(
+                    name, gained_stars=gained, trending_range=page.time_range, source=page.source
+                )
+            ]
+
+        fetched = self.run_cli("weekly", "--json", pages=pages)
+        history = self.run_cli("history", "--json")
+        listing = self.run_cli("history")
+
+        sources = ["github", "bestgithubrepos-trending", "bestgithubrepos-picks"]
+        self.assertEqual([record["source"] for record in json.loads(fetched.stdout)], sources)
+        self.assertEqual([record["source"] for record in json.loads(history.stdout)], sources)
+        [pick] = [line for line in listing.stdout.splitlines() if "bestgithubrepos-picks" in line]
+        self.assertTrue(pick.rstrip().endswith("pick / wk"), pick)
 
 
 class AllOrNothingTests(CliTestCase):
@@ -726,9 +816,9 @@ class UsageTests(CliTestCase):
             ("--developers --language go", f"--language {with_developers}"),
             ("history --developers --language go", f"--language {with_developers}"),
             ("daily --search x", "--search can only be used with history"),
-            ("daily --limit 2", "--limit can only be used with history"),
-            ("--lim=2", "--limit can only be used with history"),
             ("history --peek", f"--peek can only be used with {fetch_commands}"),
+            ("history -p", f"--peek can only be used with {fetch_commands}"),
+            ("forget -n3 a/b", "--limit can only be used with all, daily, weekly, monthly, or"),
             (
                 "history --spoken-language en",
                 f"--spoken-language can only be used with {fetch_commands}",
@@ -739,11 +829,29 @@ class UsageTests(CliTestCase):
             ),
             (
                 "daily --source bestgithubrepos --spoken-language en",
-                "--spoken-language cannot be used with --source bestgithubrepos",
+                "--spoken-language is only available with --source github",
             ),
+            (
+                "daily weekly --developers --source bestgithubrepos",
+                "daily developers are only available with --source github",
+            ),
+            ("history -op", f"--peek can only be used with {fetch_commands}"),
+            ("forget -dn 3 a/b", "--limit can only be used with all, daily, weekly, monthly, or"),
             (
                 "daily --developers --source bestgithubrepos",
                 "daily developers are only available with --source github",
+            ),
+            (
+                "daily --developers --source bestgithubrepos-trending",
+                "daily developers are only available with --source github",
+            ),
+            (
+                "weekly --developers --source bestgithubrepos-picks",
+                "--developers cannot be used with --source bestgithubrepos-picks",
+            ),
+            (
+                "daily --source bestgithubrepos-picks --spoken-language en",
+                "--spoken-language is only available with --source github",
             ),
             (
                 "daily --source reddit",
@@ -754,19 +862,21 @@ class UsageTests(CliTestCase):
                 "--json can only be used with all, daily, weekly, monthly, or history",
             ),
             ("forget", "the following arguments are required: IDENTIFIER"),
-            ("--language=", "argument --language: must not be empty"),
-            ("history --language=", "argument --language: must not be empty"),
+            ("--language=", "argument -l/--language: must not be empty"),
+            ("history --language=", "argument -l/--language: must not be empty"),
             ("daily --spoken-language=", "argument --spoken-language: must not be empty"),
-            ("history --limit 9223372036854775808", "argument --limit: must be at most"),
-            ("history --limit 0", "argument --limit: must be at least 1"),
-            ("history --limit many", "argument --limit: 'many' is not a whole number"),
+            ("history --limit 9223372036854775808", "argument -n/--limit: must be at most"),
+            ("history --limit 0", "argument -n/--limit: must be at least 1"),
+            ("daily --limit 0", "argument -n/--limit: must be at least 1"),
+            ("history --limit many", "argument -n/--limit: 'many' is not a whole number"),
             (
                 "owner/repo",
                 'unknown command "owner/repo"; choose all, daily, weekly, monthly, history, or '
                 "forget",
             ),
             ("dialy", 'unknown command "dialy"'),
-            ("daily weekly", 'unexpected argument "weekly" (the command is "daily")'),
+            ("daily all", '"all" already includes the daily, weekly, and monthly lists'),
+            ("daily weekly history", 'unexpected argument "history" (the command is "daily")'),
             ("history daily", 'unexpected argument "daily" (the command is "history")'),
             ("all owner/repo", 'unexpected argument "owner/repo" (the command is "all")'),
             ("daily --colour", "unrecognized option: --colour"),
@@ -799,7 +909,9 @@ class UsageTests(CliTestCase):
         for expected in ("trending-new history [options]", "commands:", "--peek", "NO_COLOR"):
             self.assertIn(expected, overview)
         self.assertIn(f"{PROJECT_URL}/issues", overview)
-        self.assertNotIn("--limit", overview)
+        self.assertIn("--limit N", overview)
+        self.assertNotIn("(default: 50)", overview)
+        self.assertNotIn("--search TEXT", overview)
         self.assertIn("usage: trending-new history", history)
         self.assertIn("--search TEXT", history)
         self.assertIn("(default: 50)", history)

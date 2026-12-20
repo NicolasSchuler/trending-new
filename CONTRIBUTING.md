@@ -105,7 +105,7 @@ Use the shared identity rules for GitHub names. A migration must preserve the ea
 | [Automation](docs/automation.md) | JSON, scripting, scheduled checks, and exports |
 | [Troubleshooting](docs/troubleshooting.md) | Messages, symptoms, fixes, and reporting problems |
 | [Reference](docs/reference.md) | Output, JSON fields, exit status, environment, storage, and run behaviour |
-| [LLM guidance](llms.txt) | Purpose, examples, side effects, and links. Keep [llm.txt](llm.txt) as a short summary with the essential precautions. |
+| [LLM guidance](llms.txt) | Purpose, examples, side effects, and links |
 | [Changelog](CHANGELOG.md) | User-visible changes in each release |
 
 - Option text lives only in `src/trending_new/arguments.py`, in `_OPTIONS`, `_DESCRIPTIONS`, and `_EPILOGS`. Use options inside tasks and point to the help screens. Never restate a default or paste help output.

@@ -164,10 +164,41 @@ class EntryListTests(unittest.TestCase):
 
         first = render(EntryList([self.entry], columns=columns), width=90).splitlines()
         second = render(EntryList([long_name], columns=columns), width=90).splitlines()
-        stacked = render(EntryList([self.entry], columns=columns), width=70).splitlines()
 
         self.assertEqual(first[0].index("★"), second[0].index("★"))
-        self.assertEqual(stacked[0], "owner/repository", "one long name stacks every entry")
+
+    def test_a_long_name_moves_only_its_own_metrics_below(self):
+        long_name = repository("organisation/" + "x" * 40, language="TypeScript", stars=123_800)
+
+        lines = render(EntryList([self.entry, long_name]), width=70).splitlines()
+
+        self.assertTrue(lines[0].startswith("owner/repository  "), lines[0])
+        self.assertTrue(lines[0].endswith("↑ 13.6k"), lines[0])
+        self.assertEqual(lines[3], long_name.identifier)
+        self.assertEqual(lines[4].split(), ["●", "TypeScript", "★", "123.8k", "↑", "100"])
+
+    def test_a_curated_pick_says_so_where_its_gain_would_be(self):
+        pick = repository("a/b", gained_stars=None, source="bestgithubrepos-picks", description="")
+        unknown = repository("c/d", gained_stars=None, description="")
+        gained = repository("e/f", gained_stars=1_234, description="")
+
+        alone = render(EntryList([pick]), width=60).splitlines()
+        ranged = render(EntryList([pick, unknown, gained], with_range=True), width=60).splitlines()
+
+        self.assertTrue(alone[0].endswith("★ 1k   pick"), alone[0])
+        self.assertTrue(ranged[0].rstrip().endswith("  pick / day"), ranged[0])
+        self.assertTrue(ranged[2].rstrip().endswith("★ 1k"), "no source, so no tag")
+        self.assertTrue(ranged[4].rstrip().endswith("↑ 1.2k / day"), ranged[4])
+        self.assertEqual(ranged[0].index("/ day"), ranged[4].index("/ day"))
+
+    def test_a_note_follows_the_description_of_its_entry_only(self):
+        other = repository("a/b", description="")
+        notes = {self.entry.key: "also monthly"}
+
+        lines = render(EntryList([self.entry, other], notes=notes)).splitlines()
+
+        self.assertEqual(lines[1:3], ["A concise project description.", "also monthly"])
+        self.assertEqual(len(lines), 5)
 
     def test_names_link_to_github_and_descriptions_do_not(self):
         output = render(EntryList([self.entry]), terminal=True)
@@ -270,99 +301,270 @@ class DeveloperListTests(unittest.TestCase):
         )
 
 
+def headings(output: str) -> list[str]:
+    """Return the text of each rule in `output`, without the line it is drawn with."""
+    return [line.rstrip("━─ ") for line in output.splitlines() if line.endswith(("━", "─"))]
+
+
 class FetchedViewTests(unittest.TestCase):
     """Tests for the output of a fetch."""
 
     def test_empty_batches_produce_no_listing(self):
         self.assertEqual(render(fetched_view([])), "")
 
-    def test_heading_counts_the_entries_and_explains_the_glyphs_for_the_range(self):
+    def test_a_list_starts_with_a_rule_that_names_it_and_counts_its_entries(self):
         cases = (
+            (Page("repository", "daily"), [repository("a/b")], "Daily · 1 new repository"),
             (
-                Page("repository", "daily"),
-                [repository("a/b")],
-                "GitHub Trending · Daily · all languages",
-                "1 new repository · ★ total stars · ↑ gained today",
+                Page("repository", "weekly", source="bestgithubrepos-picks"),
+                [repository("a/b"), repository("c/d")],
+                "Weekly · 2 new repositories",
             ),
+            (Page("developer", "monthly"), [developer("alice")], "Monthly · 1 new developer"),
+            (
+                Page("developer", "weekly", source="bestgithubrepos-trending"),
+                [developer("alice"), developer("bob")],
+                "Weekly · 2 new developers",
+            ),
+        )
+        for page, entries, title in cases:
+            with self.subTest(page=page):
+                first = render(fetched_view([(page, entries)])).splitlines()[0]
+                self.assertEqual(first, f"{title} " + "━" * (100 - len(title) - 1))
+
+    def test_a_page_starts_with_a_rule_that_names_its_source_and_filters(self):
+        cases = (
+            (Page("repository", "daily"), "GitHub Trending"),
             (
                 Page("repository", "weekly", "python", "en"),
-                [repository("a/b"), repository("c/d")],
-                "GitHub Trending · Weekly · python · spoken language en",
-                "2 new repositories · ★ total stars · ↑ gained this week",
+                "GitHub Trending · python · spoken language en",
             ),
             (
-                Page("repository", "monthly", "rust"),
-                [repository("a/b")],
-                "GitHub Trending · Monthly · rust",
-                "1 new repository · ★ total stars · ↑ gained this month",
+                Page("repository", "daily", "rust", source="bestgithubrepos-trending"),
+                "Best GitHub Repos trending · rust",
             ),
             (
-                Page("developer", "daily"),
-                [developer("alice")],
-                "GitHub Trending Developers · Daily",
-                "1 new developer",
-            ),
-            (
-                Page("developer", "weekly"),
-                [developer("alice"), developer("bob")],
-                "GitHub Trending Developers · Weekly",
-                "2 new developers",
-            ),
-            (
-                Page("repository", "daily", "python", source="bestgithubrepos-trending"),
-                [repository("a/b")],
-                "Best GitHub Repos · Trending · Daily · python",
-                "1 new repository · ★ total stars · ↑ gained today",
+                Page("repository", "monthly", source="bestgithubrepos-picks"),
+                "Best GitHub Repos picks",
             ),
             (
                 Page("developer", "weekly", source="bestgithubrepos-trending"),
-                [developer("alice")],
-                "Best GitHub Repos Developers · Weekly",
-                "1 new developer",
-            ),
-            (
-                Page("repository", "weekly", source="bestgithubrepos-picks"),
-                [repository("a/b", gained_stars=None, language_color=None)],
-                "Best GitHub Repos · Picks · Weekly · all languages",
-                "1 new repository · ★ total stars",
+                "Best GitHub Repos trending",
             ),
         )
-        for page, entries, title, subtitle in cases:
+        for page, title in cases:
             with self.subTest(page=page):
-                lines = render(fetched_view([(page, entries)])).splitlines()
-                self.assertEqual(lines[:3], [title, subtitle, ""])
+                entry = developer("alice") if page.kind == "developer" else repository("a/b")
+                lines = render(fetched_view([(page, [entry])])).splitlines()
+                self.assertEqual(lines[1], "")
+                self.assertEqual(lines[2], f"{title} " + "─" * (100 - len(title) - 1))
+                self.assertTrue(lines[3].startswith(entry.identifier), "no gap before the entries")
 
-    def test_legend_is_shortened_instead_of_wrapped_on_a_narrow_terminal(self):
-        view = fetched_view([(Page("repository", "monthly"), [repository("a/b")])])
+    def test_lists_stand_further_apart_than_the_pages_within_them(self):
+        daily = Page("repository", "daily")
+        picks = Page("repository", "daily", source="bestgithubrepos-picks")
+        weekly = Page("repository", "weekly")
+        batches = [
+            (daily, [repository("a/b", description="")]),
+            (picks, [repository("c/d", description="")]),
+            (weekly, [repository("e/f", description="")]),
+        ]
 
-        self.assertEqual(
-            render(view, width=55).splitlines()[1],
-            "1 new repository · ★ total stars · ↑ gained this month",
+        lines = [line.rstrip("━─ ") for line in render(fetched_view(batches)).splitlines()]
+
+        self.assertEqual(lines[0:3], ["Daily · 2 new repositories", "", "GitHub Trending · 1 new"])
+        self.assertEqual(lines[4:6], ["", "Best GitHub Repos picks · 1 new"])
+        self.assertEqual(lines[7:12], ["", "", "Weekly · 1 new repository", "", "GitHub Trending"])
+
+    def test_the_list_name_stands_out_from_the_entry_names(self):
+        output = render(
+            fetched_view([(Page("repository", "daily"), [repository("a/b")])]), terminal=True
         )
-        self.assertEqual(
-            render(view, width=48).splitlines()[1:3],
-            ["1 new repository · ★ total · ↑ this month", ""],
-        )
 
-    def test_the_range_is_named_in_the_heading_and_not_on_every_row(self):
+        self.assertIn("\x1b[1;35mDaily", output, "bold magenta; entry names are bold cyan")
+        self.assertIn("\x1b[1;35m━", output)
+
+    def test_every_row_names_its_list_so_it_can_be_read_without_the_heading(self):
+        batches = [
+            (Page("repository", "daily"), [repository("a/b")]),
+            (Page("repository", "weekly"), [repository("c/d", trending_range="weekly")]),
+            (
+                Page("repository", "monthly", source="bestgithubrepos-picks"),
+                [
+                    repository(
+                        "e/f",
+                        trending_range="monthly",
+                        gained_stars=None,
+                        source="bestgithubrepos-picks",
+                    )
+                ],
+            ),
+        ]
+
+        rows = [line.rstrip() for line in render(fetched_view(batches)).splitlines() if "★" in line]
+
+        self.assertTrue(rows[0].endswith("↑ 100 / day"), rows[0])
+        self.assertTrue(rows[1].endswith("↑ 100 / wk"), rows[1])
+        self.assertTrue(rows[2].endswith(" pick / mo"), rows[2])
+        self.assertEqual(rows[0].index("●"), rows[2].index("●"), "sections share their columns")
+
+    def test_a_single_list_still_names_itself_on_every_row(self):
         output = render(fetched_view([(Page("repository", "daily"), [repository("a/b")])]))
 
-        self.assertNotIn("/ day", output)
-        self.assertEqual(output.count("oday"), 1)
+        self.assertIn("↑ 100 / day", output)
 
-    def test_sections_are_separated_by_a_blank_line_and_share_their_columns(self):
-        daily = repository("a/b", language="C", stars=5, description="")
-        weekly = repository(
-            "organisation/project", language="TypeScript", stars=123_800, description=""
+    def test_an_entry_on_further_lists_says_which(self):
+        daily = Page("repository", "daily")
+        entry, other = repository("a/b"), repository("c/d")
+        also_listed = {
+            entry.key: (
+                Page("repository", "daily", source="bestgithubrepos-picks"),
+                Page("repository", "monthly"),
+                Page("repository", "weekly"),
+                Page("repository", "weekly", source="bestgithubrepos-trending"),
+            ),
+            # The same list and source under another language filter adds nothing.
+            other.key: (Page("repository", "daily", "python"),),
+        }
+
+        output = render(fetched_view([(daily, [entry, other])], also_listed=also_listed))
+
+        self.assertEqual(
+            [line for line in output.splitlines() if line.startswith("also")],
+            ["also Best GitHub Repos picks · weekly · weekly Best GitHub Repos trending · monthly"],
         )
-        batches = [(Page("repository", "daily"), [daily]), (Page("repository", "weekly"), [weekly])]
 
-        lines = render(fetched_view(batches)).splitlines()
+    def test_the_note_tells_a_pick_on_this_list_from_a_pick_on_another(self):
+        daily = Page("repository", "daily")
+        same_list, other_list = repository("a/b"), repository("c/d")
+        also_listed = {
+            same_list.key: (
+                Page("repository", "daily", source="bestgithubrepos-picks"),
+                Page("repository", "weekly"),
+            ),
+            other_list.key: (Page("repository", "weekly", source="bestgithubrepos-picks"),),
+        }
 
-        self.assertEqual(lines[4], "")
-        self.assertEqual(lines[5], "GitHub Trending · Weekly · all languages")
-        self.assertEqual(lines[3].index("●"), lines[8].index("●"))
-        self.assertEqual(lines[3].index("↑"), lines[8].index("↑"))
+        output = render(fetched_view([(daily, [same_list, other_list])], also_listed=also_listed))
+
+        self.assertEqual(
+            [line for line in output.splitlines() if line.startswith("also")],
+            ["also Best GitHub Repos picks · weekly", "also weekly Best GitHub Repos picks"],
+        )
+
+    def test_a_developer_on_further_lists_says_which_beside_the_details(self):
+        weekly = Page("developer", "weekly")
+        developers = [developer("alice", "Alice A.", "alice/widget"), developer("bob")]
+        also_listed = {developers[0].key: (Page("developer", "monthly"),)}
+
+        lines = render(fetched_view([(weekly, developers)], also_listed=also_listed)).splitlines()
+
+        self.assertEqual(
+            lines[3].rstrip(), "alice   Alice A.   alice/widget   weekly · also monthly"
+        )
+        self.assertEqual(lines[4].split(), ["bob", "weekly"], "every developer names its list")
+        self.assertEqual(lines[3].index("weekly"), lines[4].index("weekly"))
+
+    def test_summary_counts_by_list_and_source_and_explains_the_glyphs_once(self):
+        pick = repository("e/f", gained_stars=None, source="bestgithubrepos-picks")
+        batches = [
+            (Page("repository", "daily"), [repository("a/b"), repository("c/d")]),
+            (Page("repository", "daily", source="bestgithubrepos-picks"), [pick]),
+            (Page("repository", "monthly"), [repository("g/h", trending_range="monthly")]),
+        ]
+
+        output = render(fetched_view(batches))
+
+        self.assertEqual(
+            output.splitlines()[-5:],
+            [
+                "",
+                "─" * 100,
+                "4 new repositories · daily 3 · monthly 1",
+                "GitHub Trending 3 · Best GitHub Repos picks 1",
+                "★ total stars · ↑ gained in the list's period · pick: curated, no gain",
+            ],
+        )
+        self.assertEqual(output.count("total stars"), 1)
+
+    def test_summary_of_one_list_from_one_source_has_no_breakdown(self):
+        repositories = render(fetched_view([(Page("repository", "daily"), [repository("a/b")])]))
+        picks = render(
+            fetched_view(
+                [
+                    (
+                        Page("repository", "daily", source="bestgithubrepos-picks"),
+                        [repository("a/b", gained_stars=None, source="bestgithubrepos-picks")],
+                    )
+                ]
+            )
+        )
+        developers = render(fetched_view([(Page("developer", "weekly"), [developer("alice")])]))
+
+        self.assertEqual(
+            repositories.splitlines()[-2:],
+            ["1 new repository", "★ total stars · ↑ gained in the list's period"],
+        )
+        self.assertEqual(
+            picks.splitlines()[-2:], ["1 new repository", "★ total stars · pick: curated, no gain"]
+        )
+        self.assertEqual(developers.splitlines()[-2:], ["─" * 100, "1 new developer"])
+
+    def test_legend_is_shortened_instead_of_wrapped_on_a_narrow_terminal(self):
+        pick = repository("c/d", gained_stars=None, source="bestgithubrepos-picks")
+        view = fetched_view([(Page("repository", "daily"), [repository("a/b"), pick])])
+        full = "★ total stars · ↑ gained in the list's period · pick: curated, no gain"
+
+        self.assertEqual(render(view, width=len(full)).splitlines()[-1], full)
+        self.assertEqual(
+            render(view, width=len(full) - 1).splitlines()[-1],
+            "★ total · ↑ gained · pick: curated",
+        )
+
+    def test_legend_names_only_the_glyphs_that_are_shown(self):
+        bare = repository("a/b", language=None, stars=None, gained_stars=None)
+        gain_only = repository("c/d", stars=None)
+
+        nothing = render(fetched_view([(Page("repository", "daily"), [bare])])).splitlines()
+        gain = render(fetched_view([(Page("repository", "daily"), [gain_only])])).splitlines()
+
+        self.assertEqual(nothing[-1], "1 new repository")
+        self.assertEqual(gain[-1], "↑ gained in the list's period")
+
+    def test_rows_do_not_end_in_spaces_after_a_short_list_name(self):
+        batches = [
+            (Page("repository", "daily"), [repository("a/b")]),
+            (Page("repository", "weekly"), [repository("c/d", trending_range="weekly")]),
+        ]
+
+        rows = [line for line in render(fetched_view(batches)).splitlines() if "★" in line]
+
+        self.assertTrue(rows[1].endswith("↑ 100 / wk"), repr(rows[1]))
+        self.assertEqual(rows[0].index("↑"), rows[1].index("↑"), "the columns still line up")
+
+    def test_summary_says_how_many_entries_a_limit_left_out(self):
+        view = fetched_view([(Page("repository", "daily"), [repository("a/b")])], withheld=12)
+
+        self.assertEqual(
+            render(view).splitlines()[-3:-1],
+            ["1 of 13 new repositories", "12 more not shown · they stay new"],
+        )
+
+    def test_headings_and_summary_fit_an_80_column_terminal(self):
+        batches = [
+            (Page("repository", period, source=source), [repository(f"{period}/{source}")])
+            for period in ("daily", "weekly", "monthly")
+            for source in ("github", "bestgithubrepos-trending", "bestgithubrepos-picks")
+        ]
+
+        lines = render(fetched_view(batches), width=80).splitlines()
+
+        self.assertEqual(max(len(line) for line in lines), 80)
+        self.assertEqual(len(headings("\n".join(lines))), 3 + 9 + 1)
+        self.assertEqual(
+            lines[-2],
+            "GitHub Trending 3 · Best GitHub Repos trending 3 · Best GitHub Repos picks 3",
+        )
 
     def test_output_is_no_wider_than_the_limit(self):
         entry = repository("a/b", description="word " * 60)
@@ -372,7 +574,7 @@ class FetchedViewTests(unittest.TestCase):
 
         self.assertEqual(max(len(line) for line in lines), 100)
         self.assertEqual(len(lines[3]), 100, "the metrics end at the limit, not at the edge")
-        self.assertTrue(lines[3].endswith("↑ 100"))
+        self.assertTrue(lines[3].endswith("↑ 100 / day"))
 
 
 def local_noon(year: int, month: int, day: int) -> datetime:
@@ -599,6 +801,7 @@ class JsonTests(unittest.TestCase):
                 "popular_repo": None,
                 "language_color": "#3572a5",
                 "first_seen_at": "2026-03-10T12:30:00+00:00",
+                "source": None,
             },
         )
         self.assertEqual(list(first), list(second))

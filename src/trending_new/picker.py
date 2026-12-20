@@ -13,6 +13,7 @@ from rich.cells import cell_len
 from trending_new.errors import TrendingError
 from trending_new.formatting import (
     GAIN_GLYPH,
+    PICK_TAG,
     RANGE_SUFFIXES,
     STARS_GLYPH,
     display_name,
@@ -74,16 +75,19 @@ def _columns(entry: Entry, *, with_range: bool) -> list[str]:
     gain = ""
     if entry.gained_stars is not None:
         gain = f"{GAIN_GLYPH} {format_count(entry.gained_stars)}"
-        if with_range and entry.trending_range:
-            gain += f" / {RANGE_SUFFIXES[entry.trending_range]}"
+    elif entry.source == "bestgithubrepos-picks":
+        gain = PICK_TAG
+    if gain and with_range and entry.trending_range:
+        gain += f" / {RANGE_SUFFIXES[entry.trending_range]}"
     return [entry.identifier, entry.language or "", stars, gain, entry.description]
 
 
 def picker_labels(entries: Sequence[Entry], *, with_range: bool) -> list[str]:
     """Format one aligned, single-line label per entry.
 
-    Repository labels hold the name, language, stars, gain, and description; developer
-    labels the login, display name, and popular repository. Each column is as wide as its
+    Repository labels hold the name, language, stars, gain, and description, with "pick" in
+    place of the gain for a curated pick; developer labels the login, display name, and
+    popular repository. Each column is as wide as its
     longest value, so names are never cut off and can be searched in full. Columns that are
     empty for every entry are left out.
 

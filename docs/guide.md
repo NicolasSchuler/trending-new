@@ -32,7 +32,7 @@ You can find a project here even after it leaves the trending lists. The star co
 
 ## Everyday tasks
 
-[Lists](#check-one-list) · [Languages](#only-some-languages) · [Previews](#look-without-recording) · [Browser](#open-entries-in-your-browser) · [History](#find-something-you-saw-before) · [Forget an entry](#show-something-again) · [Developers](#trending-developers)
+[Lists](#check-one-list) · [A few at a time](#read-a-few-at-a-time) · [Languages](#only-some-languages) · [Previews](#look-without-recording) · [Browser](#open-entries-in-your-browser) · [History](#find-something-you-saw-before) · [Forget an entry](#show-something-again) · [Developers](#trending-developers)
 
 ### Check one list
 
@@ -42,9 +42,11 @@ Check this week’s repositories in one command.
 trending-new weekly
 ```
 
-You can also use `trending-new daily` or `trending-new monthly`. To check all three lists together, run `trending-new` or `trending-new all`.
+You can also use `trending-new daily` or `trending-new monthly`, or name two lists, as in `trending-new daily weekly`. To check all three lists together, run `trending-new` or `trending-new all`.
 
-**What counts as new?** If you recorded a repository on Monday’s daily list, it stays out of Friday’s weekly results. Changing the language filter or source also keeps your history. When a project appears on several lists in one run, it appears under the first match, checking GitHub Trending before Best GitHub Repos (trending, then curated picks) in daily, weekly, then monthly order.
+The output starts with the daily list, then weekly, then monthly. Each list has a part for every source with something new, and the last lines count what was found where.
+
+**What counts as new?** If you recorded a repository on Monday’s daily list, it stays out of Friday’s weekly results. Changing the language filter or source also keeps your history. When a project appears on several lists in one run, it appears under the first match: daily before weekly before monthly, and within a list GitHub Trending before Best GitHub Repos (trending, then curated picks). A line starting with *also* names the other lists it is on.
 
 To check only one source, pass `--source`:
 
@@ -52,6 +54,23 @@ To check only one source, pass `--source`:
 trending-new daily --source github --peek
 trending-new daily --source bestgithubrepos --peek
 ```
+
+Best GitHub Repos has two parts, its trending lists and its curated picks. To check only one of them, use its own name.
+
+```bash
+trending-new daily --source bestgithubrepos-trending --peek
+trending-new weekly --source bestgithubrepos-picks --peek
+```
+
+### Read a few at a time
+
+A first run can list more than a hundred repositories. To take them in smaller portions, set a limit.
+
+```bash
+trending-new --limit 20
+```
+
+You’ll see the first twenty, starting with the daily list. Only those are recorded. The summary says how many weren’t shown, and they lead your next check if they’re still trending.
 
 ### Only some languages
 
@@ -156,4 +175,4 @@ To forget a developer, use their login in place of `some-login` in `trending-new
 
 [Find a message or symptom](troubleshooting.md), or [read the output reference](reference.md#reading-the-output) for the symbols, counts, and result lines.
 
-For commands and options in your installation, start with `trending-new --help`. Recent versions also provide `trending-new history --help` and `trending-new forget --help`.
+For commands and options in your installation, start with `trending-new --help`. It also lists the one-letter forms of common options, such as `-l rust -p` for `--language rust --peek`. Recent versions also provide `trending-new history --help` and `trending-new forget --help`.

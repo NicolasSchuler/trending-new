@@ -11,6 +11,7 @@ from typing import NamedTuple
 from trending_new.errors import TrendingError
 from trending_new.models import (
     RANGES,
+    SOURCES,
     Entry,
     EntryKey,
     Kind,
@@ -22,7 +23,10 @@ from trending_new.models import (
 _IDENTITY_SCHEMA = 2
 """First schema with a single active spelling per case-insensitive name."""
 
-SCHEMA_VERSION = 3
+_LEGACY_INDEX_SCHEMA = 3
+"""First schema with an index over the retained spellings, which `forget` deletes by."""
+
+SCHEMA_VERSION = 4
 """Value of `PRAGMA user_version` once the history has every required column and index."""
 
 # Columns that databases created by earlier releases may lack.
@@ -34,6 +38,7 @@ _LATER_COLUMNS = (
     ("popular_repo", "TEXT"),
     ("language_color", "TEXT"),
     ("legacy_duplicate", "INTEGER NOT NULL DEFAULT 0"),
+    ("source", "TEXT"),
 )
 
 _BUSY_ERROR_CODES = (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
@@ -183,11 +188,23 @@ def _upgrade_schema(database: sqlite3.Connection) -> None:
             return
         if version < _IDENTITY_SCHEMA:
             _create_identity_schema(database)
-        database.execute("""
-            CREATE INDEX seen_legacy_identity ON seen(kind, identifier COLLATE NOCASE)
-            WHERE legacy_duplicate = 1
-        """)
+        else:
+            _add_missing_columns(database)
+        if version < _LEGACY_INDEX_SCHEMA:
+            database.execute("""
+                CREATE INDEX seen_legacy_identity ON seen(kind, identifier COLLATE NOCASE)
+                WHERE legacy_duplicate = 1
+            """)
         database.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+
+def _add_missing_columns(database: sqlite3.Connection) -> None:
+    """Add the columns that the release which created the table did not have yet."""
+    existing_columns = {row[1] for row in database.execute("PRAGMA table_info(seen)")}
+    for column, column_type in _LATER_COLUMNS:
+        if column not in existing_columns:
+            # Column names and types come from the constant above, never from input.
+            database.execute(f"ALTER TABLE seen ADD COLUMN {column} {column_type}")
 
 
 def _create_identity_schema(database: sqlite3.Connection) -> None:
@@ -207,14 +224,11 @@ def _create_identity_schema(database: sqlite3.Connection) -> None:
             popular_repo TEXT,
             language_color TEXT,
             legacy_duplicate INTEGER NOT NULL DEFAULT 0,
+            source TEXT,
             PRIMARY KEY (kind, identifier)
         )
     """)
-    existing_columns = {row[1] for row in database.execute("PRAGMA table_info(seen)")}
-    for column, column_type in _LATER_COLUMNS:
-        if column not in existing_columns:
-            # Column names and types come from the constant above, never from input.
-            database.execute(f"ALTER TABLE seen ADD COLUMN {column} {column_type}")
+    _add_missing_columns(database)
     # Older versions could record more than one spelling. Preserve every snapshot,
     # but use only the earliest one for listing and recording.
     database.execute("""
@@ -280,8 +294,9 @@ def record_seen(
         """
         INSERT INTO seen(
             kind, identifier, first_seen_at, last_seen_at, url, description,
-            language, stars, gained_stars, trending_range, popular_repo, language_color
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            language, stars, gained_stars, trending_range, popular_repo, language_color,
+            source
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         [
             (
@@ -297,6 +312,7 @@ def record_seen(
                 entry.trending_range,
                 entry.popular_repo,
                 entry.language_color,
+                entry.source,
             )
             for entry in entries
         ],
@@ -325,6 +341,7 @@ def _parse_timestamp(value: str | None) -> datetime | None:
 def _entry_from_row(row: sqlite3.Row) -> Entry:
     """Build an entry from a `seen` row, selecting columns by name."""
     time_range = row["trending_range"]
+    source = row["source"]
     return Entry(
         kind=row["kind"],
         identifier=row["identifier"],
@@ -338,6 +355,7 @@ def _entry_from_row(row: sqlite3.Row) -> Entry:
         popular_repo=row["popular_repo"],
         language_color=row["language_color"],
         first_seen_at=_parse_timestamp(row["first_seen_at"]),
+        source=source if source in SOURCES else None,
     )
 
 

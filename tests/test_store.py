@@ -32,6 +32,7 @@ LATER_COLUMNS = {
     "trending_range",
     "popular_repo",
     "language_color",
+    "source",
 }
 NOON = datetime(2026, 3, 1, 12, tzinfo=UTC)
 
@@ -268,6 +269,34 @@ class SchemaTests(StateTestCase):
         self.assertEqual([entry.identifier for entry in history.entries], ["org/project"])
         self.assertEqual(upgraded.execute("PRAGMA integrity_check").fetchone()[0], "ok")
 
+    def test_history_of_the_previous_release_gains_the_source_and_keeps_its_entries(self):
+        self.record(repository("org/project"), recorded_at=NOON)
+        previous = self.connect()
+        with previous:
+            previous.execute("ALTER TABLE seen DROP COLUMN source")
+            previous.execute("PRAGMA user_version = 3")
+        with store.peek_database() as reader:
+            if reader is None:
+                self.fail("the existing database was ignored")
+            self.assertEqual(
+                store.seen_keys(reader, "repository", ["org/project"]),
+                {("repository", "org/project")},
+            )
+        self.assertNotIn("source", self.columns(previous), "a peek does not upgrade")
+
+        upgraded = self.connect()
+
+        self.assertIn("source", self.columns(upgraded))
+        self.assertEqual(
+            upgraded.execute("PRAGMA user_version").fetchone()[0], store.SCHEMA_VERSION
+        )
+        [entry], _ = store.load_history(upgraded, "repository", limit=10)
+        self.assertEqual(
+            (entry.identifier, entry.source, entry.first_seen_at), ("org/project", None, NOON)
+        )
+        self.record(repository("org/pick", source="bestgithubrepos-picks"))
+        self.assertEqual(upgraded.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+
     def test_future_database_is_rejected_for_reading_and_recording(self):
         database = self.connect()
         database.execute(f"PRAGMA user_version = {store.SCHEMA_VERSION + 1}")
@@ -454,6 +483,26 @@ class HistoryTests(StateTestCase):
             ("alice", "Alice A.", "alice/widget"),
         )
         self.assertEqual(store.latest_first_seen(database, "repository"), NOON)
+
+    def test_the_source_is_stored_and_an_unknown_one_is_read_as_missing(self):
+        self.record(repository("owner/pick", source="bestgithubrepos-picks"), recorded_at=NOON)
+        self.record(developer("alice"), recorded_at=NOON)
+        database = self.connect()
+        with database:
+            database.execute(
+                "INSERT INTO seen(kind, identifier, first_seen_at, last_seen_at, url, "
+                "description, source) VALUES ('repository', 'owner/other', '2026-01-01', "
+                "'2026-01-01', 'https://github.com/owner/other', '', 'a-later-source')"
+            )
+
+        repositories, _ = store.load_history(database, "repository", limit=10)
+        [alice], _ = store.load_history(database, "developer", limit=10)
+
+        self.assertEqual(
+            {entry.identifier: entry.source for entry in repositories},
+            {"owner/pick": "bestgithubrepos-picks", "owner/other": None},
+        )
+        self.assertIsNone(alice.source)
 
     def test_latest_first_seen_is_none_without_entries(self):
         self.assertIsNone(store.latest_first_seen(self.connect(), "developer"))
