@@ -1,11 +1,12 @@
 """Choosing entries interactively and opening them in the browser."""
 
 import os
+import re
 import shutil
 import subprocess
 import sys
 import webbrowser
-from collections.abc import Generator, Iterable, Sequence
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 
 from rich.cells import cell_len
@@ -34,6 +35,10 @@ FZF_OPTIONS = (
     "--header=Type to filter · Tab to mark · Enter to open · Esc to cancel",
 )
 
+MANY_PAGES = 10
+"""Opening more pages than this at once needs a confirmation."""
+
+_NUMBERS = re.compile(r"(\d{1,9})(?:-(\d{1,9}))?")
 _FZF_NO_MATCH = 1
 _FZF_CANCELLED = 130
 _LIBRARY_PATH = "LD_LIBRARY_PATH"
@@ -153,47 +158,71 @@ def _pick_with_fzf(fzf: str, labels: Sequence[str]) -> list[int]:
     return [choices[line] for line in result.stdout.split("\n") if line in choices]
 
 
+def _ask(question: str) -> str:
+    """Ask on stderr and return the typed answer in lower case, empty at the end of input.
+
+    Results go to stdout, so a question stays visible when they are redirected.
+
+    Raises:
+        TrendingError: If the answer cannot be read.
+    """
+    print(question, end=" ", file=sys.stderr, flush=True)
+    try:
+        line = sys.stdin.readline()
+    except OSError as error:
+        raise TrendingError("Could not read the answer from the terminal.") from error
+    if not line:
+        print(file=sys.stderr)
+    return line.strip().casefold()
+
+
+def _positions(answer: str, count: int) -> list[int]:
+    """Read numbers and ranges such as "1, 3-5" as positions in a list of `count` entries.
+
+    Raises:
+        ValueError: If a part is neither, or lies outside the list. The message says so.
+    """
+    positions: list[int] = []
+    for part in re.sub(r"\s*-\s*", "-", answer).replace(",", " ").split() or [answer]:
+        match = _NUMBERS.fullmatch(part)
+        if match is None:
+            raise ValueError(f'"{part}" is not a number or a range such as 3-5.')
+        first, last = sorted(int(number or match[1]) for number in match.groups())
+        if first < 1 or last > count:
+            missing = first if first < 1 else last
+            raise ValueError(f"There is no number {missing}. Choose from 1 to {count}.")
+        positions += range(first - 1, last)
+    return positions
+
+
 def _pick_by_number(names: Sequence[str]) -> list[int]:
     """List the names with numbers, ask which ones to open, and return the chosen positions.
 
-    The list and the prompt go to stderr, so that stdout carries results only and the prompt
-    stays visible when stdout is redirected. "a" chooses everything; an empty answer or end
-    of input chooses nothing. Numbers outside the list are ignored.
-
-    Raises:
-        TrendingError: If the answer cannot be read or understood.
+    An answer that cannot be used is explained and asked for again, so that a typing mistake
+    does not end the program after the entries have been recorded.
     """
     width = len(str(len(names)))
     for number, name in enumerate(names, start=1):
         print(f"{number:>{width}}  {name}", file=sys.stderr)
-    print(
-        "Enter numbers separated by commas, 'a' for all, or press Enter to cancel.",
-        file=sys.stderr,
-    )
-    print("Open> ", end="", file=sys.stderr, flush=True)
-    try:
-        line = sys.stdin.readline()
-    except OSError as error:
-        raise TrendingError("Could not read the selection from the terminal.") from error
-    if not line:  # end of input
-        print(file=sys.stderr)
-        return []
-    answer = line.strip().casefold()
-    if answer == "a":
-        return list(range(len(names)))
-    try:
-        numbers = {int(value) for value in answer.replace(",", " ").split()}
-    except ValueError as error:
-        raise TrendingError("Enter numbers separated by commas, for example 1,3.") from error
-    return [number - 1 for number in numbers]
+    print("Enter numbers such as 1,3-5, a for all, or q to cancel.", file=sys.stderr)
+    while True:
+        answer = _ask("Open>")
+        if answer in {"", "q", "quit"}:
+            return []
+        if answer in {"a", "all"}:
+            return list(range(len(names)))
+        try:
+            return _positions(answer, len(names))
+        except ValueError as error:
+            print(error, file=sys.stderr)
 
 
 def select_entries(entries: Sequence[Entry], *, with_range: bool) -> list[Entry]:
     """Let the user pick entries interactively.
 
     A multi-select `fzf` picker is used when `fzf` is installed; cancelling it with Esc or
-    Ctrl-C selects nothing. Otherwise the entries are listed with numbers and the user types
-    the ones to open.
+    Ctrl-C selects nothing. Otherwise the entries are listed with numbers, and the user types
+    the numbers and ranges to open, "a" for all, or "q" for none.
 
     Args:
         entries: The entries to choose from; they must share one kind.
@@ -203,7 +232,7 @@ def select_entries(entries: Sequence[Entry], *, with_range: bool) -> list[Entry]
         The chosen entries in their original order; empty when nothing was chosen.
 
     Raises:
-        TrendingError: If `fzf` fails or the typed answer cannot be understood.
+        TrendingError: If `fzf` fails or the typed answer cannot be read.
     """
     fzf = shutil.which("fzf")
     if fzf:
@@ -211,14 +240,20 @@ def select_entries(entries: Sequence[Entry], *, with_range: bool) -> list[Entry]
     else:
         _check_kind(entries)
         chosen = _pick_by_number([entry.identifier for entry in entries])
-    return [entries[position] for position in sorted(set(chosen)) if 0 <= position < len(entries)]
+    return [entries[position] for position in sorted(set(chosen))]
 
 
-def open_entries(entries: Iterable[Entry]) -> None:
+def open_entries(entries: Sequence[Entry]) -> None:
     """Open each entry's page in a new browser tab, printing its URL to stdout first.
 
-    A page for which no browser could be started is reported on stderr.
+    More than `MANY_PAGES` are opened only after a confirmation. A page for which no browser
+    could be started is reported on stderr.
     """
+    if len(entries) > MANY_PAGES:
+        answer = _ask(f"Open {len(entries)} pages in your browser? [y/N]")
+        if answer not in {"y", "yes"}:
+            print("Nothing was opened.", file=sys.stderr)
+            return
     for entry in entries:
         print(f"Opening {entry.url}")
         try:

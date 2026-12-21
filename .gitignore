@@ -10,6 +10,7 @@ htmlcov/
 .env
 .env.*
 .code-review-graph/
+.scratch/
 .DS_Store
 build/
 dist/

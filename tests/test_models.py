@@ -4,7 +4,18 @@ import unittest
 from dataclasses import replace
 
 from tests.support import developer, repository
-from trending_new.models import Page, entry_key, valid_identifier
+from trending_new.models import (
+    RANGES,
+    SOURCE_NAMES,
+    SOURCES,
+    FailedPage,
+    FetchedPages,
+    Page,
+    entry_key,
+    language_key,
+    typed_identifier,
+    valid_identifier,
+)
 
 
 class ModelTests(unittest.TestCase):
@@ -70,7 +81,7 @@ class ModelTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             replace(daily, source="reddit")  # pyrefly: ignore[bad-argument-type] - runtime test
 
-    def test_page_rejects_unsupported_bestgithubrepos_combinations_and_formats_labels(self):
+    def test_page_rejects_unsupported_bestgithubrepos_combinations(self):
         with self.assertRaises(ValueError):
             Page("repository", "daily", spoken_language="en", source="bestgithubrepos-trending")
         with self.assertRaises(ValueError):
@@ -80,15 +91,70 @@ class ModelTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             Page("developer", "daily", source="bestgithubrepos-trending")
 
-        self.assertEqual(Page("repository", "daily", "rust").label, "daily rust")
-        self.assertEqual(
-            Page("repository", "daily", "rust", source="bestgithubrepos-trending").label,
-            "bestgithubrepos trending daily rust",
+    def test_a_page_is_named_after_its_source_list_and_language(self):
+        cases = (
+            (Page("repository", "daily"), "GitHub Trending (daily)", "GitHub"),
+            (Page("repository", "weekly", "rust"), "GitHub Trending (weekly rust)", "GitHub"),
+            (
+                Page("developer", "monthly", source="bestgithubrepos-trending"),
+                "Best GitHub Repos trending (monthly)",
+                "Best GitHub Repos",
+            ),
+            (
+                Page("repository", "daily", source="bestgithubrepos-picks"),
+                "Best GitHub Repos picks (daily)",
+                "Best GitHub Repos",
+            ),
         )
-        self.assertEqual(
-            Page("repository", "weekly", source="bestgithubrepos-picks").label,
-            "bestgithubrepos picks weekly",
+        for page, label, site in cases:
+            with self.subTest(label=label):
+                self.assertEqual((page.label, page.site), (label, site))
+        self.assertEqual(tuple(SOURCE_NAMES), SOURCES, "every source has names")
+
+    def test_a_page_has_one_outcome(self):
+        daily, weekly, _ = (Page("repository", time_range) for time_range in RANGES)
+        failed = FailedPage(weekly, "the server answered HTTP 503")
+
+        self.assertEqual(FetchedPages({daily: []}, (failed,)).failed, (failed,))
+        with self.assertRaises(ValueError):
+            FetchedPages({daily: [], weekly: []}, (failed,))
+
+
+class SpellingTests(unittest.TestCase):
+    """Tests for reading what people type or paste."""
+
+    def test_a_language_has_one_key_however_it_is_spelled(self):
+        cases = (
+            (("C++", "cpp", "CPP"), "c++"),
+            (("C#", "csharp"), "c#"),
+            (("F#", "fsharp"), "f#"),
+            (("Shell", "bash"), "shell"),
+            (("Jupyter Notebook", "jupyter-notebook", "Jupyter-notebook"), "jupyter-notebook"),
+            (("", None), None),
         )
+        for spellings, key in cases:
+            for spelling in spellings:
+                with self.subTest(spelling=spelling):
+                    self.assertEqual(language_key(spelling), key)
+
+    def test_an_address_on_github_stands_for_its_name(self):
+        cases = (
+            ("repository", "owner/repo", "owner/repo"),
+            ("repository", " /owner/repo/ ", "owner/repo"),
+            ("repository", "https://github.com/owner/repo", "owner/repo"),
+            ("repository", "http://www.GitHub.com/owner/repo/", "owner/repo"),
+            ("repository", "github.com/owner/repo.git", "owner/repo"),
+            ("repository", "https://github.com/owner/repo/issues/12", "owner/repo"),
+            ("repository", "https://github.com/owner/repo?tab=readme-ov-file#usage", "owner/repo"),
+            ("repository", "https://github.com/owner", "owner"),
+            ("repository", "https://example.com/owner/repo", "https://example.com/owner/repo"),
+            ("developer", "https://github.com/alice", "alice"),
+            ("developer", "alice", "alice"),
+            ("developer", "https://github.com/alice?tab=repositories", "alice"),
+        )
+        for kind, text, expected in cases:
+            with self.subTest(text=text):
+                self.assertEqual(typed_identifier(kind, text), expected)
 
 
 if __name__ == "__main__":

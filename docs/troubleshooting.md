@@ -1,6 +1,6 @@
 # Troubleshooting
 
-[Install](install.md) · [Guide](guide.md) · [Automation](automation.md) · **Troubleshooting** · [Reference](reference.md)
+[Install](install.md) · [Guide](guide.md) · [Options](options.md) · [Automation](automation.md) · **Troubleshooting** · [Reference](reference.md)
 
 [Unexpected results](#unexpected-results) · [Installation](#installation) · [Connection and storage](#connection-and-storage) · [Terminal and browser](#terminal-and-browser) · [Report a problem](#reporting-a-problem)
 
@@ -17,6 +17,7 @@ trending-new history
 If you expected a project, a script or an earlier command may have recorded it. A run can write more entries to a file, pager, or pipe than you read. Language filters and sources also share the same repository history.
 
 - To look again, try `trending-new history --open`.
+- To get back everything that the last check recorded, [undo it](guide.md#undo-a-check).
 - To keep a project eligible for a future check, [forget the entry](guide.md#show-something-again).
 - For previews, add `--peek`. For scheduled checks, [use a separate history](automation.md#schedule-a-daily-check).
 
@@ -28,7 +29,7 @@ The requested lists are empty for those filters right now. Try a broader check s
 
 Check the spelling against the language in the GitHub Trending address. For example, try `--language jupyter-notebook`. For the language of descriptions, use a code such as `--spoken-language en`.
 
-If the command says it couldn’t verify the selected language, check the page on GitHub or Best GitHub Repos. If the filter is available there, please [report the problem](#reporting-a-problem). A failed check on the current version leaves entries available for your next run.
+If the command says that a page *does not confirm the language*, [update trending-new](install.md#upgrade-uninstall-and-start-over) first. If the newest version says the same and the filter works on the website, please [report the problem](#reporting-a-problem). Nothing from that page was recorded, so its entries stay new.
 
 ### Why are the star counts different on GitHub?
 
@@ -63,9 +64,21 @@ The standalone binaries aren’t notarised by Apple. You can [install with uv](i
 
 ### The output looks different or --version is unrecognised
 
-Release 0.1.0 uses a table with emoji headings. Check the available commands with `trending-new --help`. For the layout and commands shown in the README, upgrade to 0.2.0 or later with [Homebrew](install.md#with-homebrew), [uv](install.md#with-uv), or a [prebuilt binary](install.md#prebuilt-binary).
+Release 0.1.0 shows a table with emoji headings and has fewer options. Its [own README](https://github.com/NicolasSchuler/trending-new/blob/v0.1.0/README.md) describes them. It can also record entries before it writes JSON, so look in your history before you repeat a failed check.
+
+For the layout and commands in these pages, upgrade with [Homebrew](install.md#with-homebrew), [uv](install.md#with-uv), or a [prebuilt binary](install.md#prebuilt-binary). Your history comes along. In JSON, repositories that 0.1.0 saved have no `language_color`, and its developers have their login as `description`. 0.1.0 recorded each list and language separately, so you need to run `trending-new forget --last-run` once for each to undo one of its checks.
 
 ## Connection and storage
+
+### A site is slow, busy, or down
+
+A check goes on without the pages it can’t get. It shows and records everything else, then names what is missing, as in *Could not check Best GitHub Repos: the server answered HTTP 503*. The missing entries stay new, so a later check brings them.
+
+- **The connection failed or timed out**, or there was **no complete answer within 30 seconds.** Check your network connection, then try again. If the message names an HTTP error as well, go by that.
+- **HTTP 429**, or another error that tells you to **wait**. The site wants fewer requests. Wait as long as the message says before the next check, and ask for fewer lists or languages at a time.
+- **HTTP 500, 502, 503, or 504.** The site itself is in trouble. Try again later. For GitHub, see its [status page](https://www.githubstatus.com/).
+
+While one site is down, you can check the other alone with `--source github` or `--source bestgithubrepos`.
 
 ### The proxy or secure connection failed
 
@@ -73,7 +86,7 @@ Check `HTTPS_PROXY` and any exceptions in `NO_PROXY`. If your organisation uses 
 
 ### The page structure may have changed
 
-GitHub or Best GitHub Repos occasionally changes its page layout. Check for an [update](install.md#upgrade-uninstall-and-start-over). If it still happens, please [report the problem](#reporting-a-problem). On the current version, a failed fetch records no entries.
+GitHub or Best GitHub Repos occasionally changes its pages, and an older version may no longer read them. [Update trending-new](install.md#upgrade-uninstall-and-start-over) first. If the newest version has the same problem, please [report it](#reporting-a-problem). The check goes on without such a page and records nothing from it.
 
 ### The history is busy or couldn’t be saved
 

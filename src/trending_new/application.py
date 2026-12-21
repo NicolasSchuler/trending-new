@@ -1,9 +1,11 @@
 """Plan a Trending run and coordinate selection, delivery, and recording."""
 
 import sqlite3
-from collections.abc import Callable, Mapping, Sequence
+from collections import Counter
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from operator import itemgetter
 
 from trending_new import store
 from trending_new.errors import TrendingError
@@ -12,11 +14,12 @@ from trending_new.models import (
     SOURCES,
     Entry,
     EntryKey,
+    FetchedPages,
     Kind,
     Page,
     Source,
     TimeRange,
-    normalize_language,
+    language_key,
 )
 
 
@@ -27,8 +30,8 @@ class FetchRequest:
     Attributes:
         pages: The pages to fetch. An entry on several of them belongs to the first.
         record: Whether the entries that are shown are added to the history.
-        limit: The most new entries to show and record, or None for all of them. Entries
-            beyond it stay new.
+        limit: The most new entries to show and record, or None for all of them. The lists
+            take turns in filling it, and entries beyond it stay new.
     """
 
     pages: tuple[Page, ...]
@@ -90,7 +93,7 @@ def plan_fetch(  # noqa: PLR0913 - one keyword per independent choice of a run
     """
     distinct: dict[str | None, str] = {}
     for language in filters.languages:
-        distinct.setdefault(normalize_language(language), language)
+        distinct.setdefault(language_key(language), language)
     language_filters = tuple(distinct.values()) or (None,)
     selected = tuple(dict.fromkeys(sources))
     if any(source not in _HAS_LIST for source in selected):
@@ -110,10 +113,11 @@ class FetchResult:
     """The new entries grouped by page, with the information for the empty state.
 
     Attributes:
-        pages: Every page that was checked.
+        pages: Every page that was checked. A page that could not be fetched is not among them.
         batches: The pages that have new entries to show, with those entries.
         checked: How many distinct entries the pages listed.
-        last_new: When an entry was last recorded; set only when nothing is new.
+        last_new: When an earlier check last recorded an entry of this kind, or None if the
+            history held none.
         also_listed: For shown entries that sit on several pages, the pages after the one
             they are shown under.
         withheld: How many new entries the request's limit left out; they stay new.
@@ -144,12 +148,10 @@ def _candidates(
     request: FetchRequest, fetched: Mapping[Page, Sequence[Entry]]
 ) -> dict[EntryKey, _Candidate]:
     """Deduplicate before locking. The first requested page wins, regardless of arrival."""
-    if set(request.pages) != fetched.keys():
-        raise ValueError("The fetched pages do not match the request.")
     first: dict[EntryKey, Entry] = {}
     pages: dict[EntryKey, dict[Page, None]] = {}
     for page in request.pages:
-        for entry in fetched[page]:
+        for entry in fetched.get(page, ()):
             if entry.kind != request.kind:
                 raise ValueError("Entry kind does not match the requested page.")
             first.setdefault(entry.key, entry)
@@ -157,55 +159,88 @@ def _candidates(
     return {key: _Candidate(entry, tuple(pages[key])) for key, entry in first.items()}
 
 
+def _in_turns(
+    candidates: Iterable[_Candidate], group: Callable[[Page], Hashable]
+) -> list[_Candidate]:
+    """Order candidates so that each group contributes its first before any its second."""
+    turns: Counter[Hashable] = Counter()
+    ranked: list[tuple[int, _Candidate]] = []
+    for candidate in candidates:
+        name = group(candidate.pages[0])
+        ranked.append((turns[name], candidate))
+        turns[name] += 1
+    return [candidate for _, candidate in sorted(ranked, key=itemgetter(0))]
+
+
+def _limited(candidates: Sequence[_Candidate], limit: int) -> list[_Candidate]:
+    """Fill a limit from the top of every list and keep the order of the candidates.
+
+    The lists take turns, and within a list its pages do. Otherwise the daily lists alone
+    would use up a small limit on every check, and the others would never be reached.
+    """
+    by_page = _in_turns(candidates, lambda page: page)
+    by_list = _in_turns(by_page, lambda page: page.time_range)
+    chosen = {candidate.entry.key for candidate in by_list[:limit]}
+    return [candidate for candidate in candidates if candidate.entry.key in chosen]
+
+
 def _select(
     database: sqlite3.Connection | None,
     request: FetchRequest,
+    pages: tuple[Page, ...],
     candidates: dict[EntryKey, _Candidate],
 ) -> FetchResult:
-    """Filter candidates using one history snapshot, with no history on the first peek.
-
-    The request's limit keeps the first new entries in listing order.
-    """
+    """Filter candidates using one history snapshot, with no history on the first peek."""
     known = set()
+    last_new = None
     if database is not None:
         known = store.seen_keys(database, request.kind, [name for _, name in candidates])
-    new = [(key, candidate) for key, candidate in candidates.items() if key not in known]
-    shown = new if request.limit is None else new[: request.limit]
-    groups: dict[Page, list[Entry]] = {}
-    also_listed: dict[EntryKey, tuple[Page, ...]] = {}
-    for key, candidate in shown:
-        groups.setdefault(candidate.pages[0], []).append(candidate.entry)
-        if len(candidate.pages) > 1:
-            also_listed[key] = candidate.pages[1:]
-    last_new = None
-    if not groups and candidates and database is not None:
         last_new = store.latest_first_seen(database, request.kind)
-    # Entries are grouped under their first page, so the pages keep the requested order.
-    batches = tuple((page, tuple(groups[page])) for page in request.pages if page in groups)
+    new = [candidate for key, candidate in candidates.items() if key not in known]
+    shown = new if request.limit is None else _limited(new, request.limit)
+    groups: dict[Page, list[Entry]] = {}
+    for candidate in shown:
+        groups.setdefault(candidate.pages[0], []).append(candidate.entry)
     return FetchResult(
-        request.pages, batches, len(candidates), last_new, also_listed, len(new) - len(shown)
+        pages=pages,
+        # Entries are grouped under their first page, so the pages keep the requested order.
+        batches=tuple((page, tuple(groups[page])) for page in pages if page in groups),
+        checked=len(candidates),
+        last_new=last_new,
+        also_listed={
+            candidate.entry.key: candidate.pages[1:]
+            for candidate in shown
+            if len(candidate.pages) > 1
+        },
+        withheld=len(new) - len(shown),
     )
 
 
 def show_new_entries(
     database: sqlite3.Connection | None,
     request: FetchRequest,
-    fetched: Mapping[Page, Sequence[Entry]],
+    fetched: FetchedPages,
     write: Callable[[FetchResult], None],
 ) -> FetchResult:
     """Deliver one result and record it only if the writer returns successfully.
+
+    The result covers the pages that arrived. Entries that only a failed page lists are
+    neither shown nor recorded, so they stay new.
 
     The writer must flush before returning. Recording serializes selection and delivery.
     A failure during delivery rolls back the insert. A failed commit can leave a printed
     result eligible for a later run. A peek releases its read snapshot before delivery.
     """
-    candidates = _candidates(request, fetched)
+    if {*fetched.entries, *(failure.page for failure in fetched.failed)} != set(request.pages):
+        raise ValueError("The fetched pages do not match the request.")
+    pages = tuple(page for page in request.pages if page in fetched.entries)
+    candidates = _candidates(request, fetched.entries)
     if not request.record:
         if database is None:
-            result = _select(None, request, candidates)
+            result = _select(None, request, pages, candidates)
         else:
             with store.read_snapshot(database):
-                result = _select(database, request, candidates)
+                result = _select(database, request, pages, candidates)
         write(result)
         return result
 
@@ -214,7 +249,7 @@ def show_new_entries(
     delivered = False
     try:
         with store.immediate_transaction(database):
-            result = _select(database, request, candidates)
+            result = _select(database, request, pages, candidates)
             if result.batches:
                 store.record_seen(database, result.entries)
             write(result)

@@ -4,7 +4,7 @@ Run `uv run python docs/demo.py docs/demo.svg` after changing how the output loo
 upgrading rich. The drawing comes from the same render functions the command uses; only the
 entries are made up, so the picture does not age with real repositories. No account in the
 entries exists on GitHub; check that `gh api users/<owner>` still fails for each before
-drawing a new image.
+drawing a new image. A test fails while the image differs from what this script draws.
 """
 
 import sys
@@ -17,12 +17,13 @@ from rich.padding import Padding
 from rich.text import Text
 
 from trending_new import render
-from trending_new.models import RANGES, Entry, Page
+from trending_new.application import plan_fetch
+from trending_new.models import Entry, Page
 
 WIDTH = 80
 PADDING = 2
-CHECKED = 47
-"""How many repositories the three lists held on the demo day; the first run showed four new."""
+CHECKED = 158
+"""How many repositories the lists held on the demo day; the first run showed four new."""
 
 
 DEMO = [
@@ -36,6 +37,7 @@ DEMO = [
         1_264,
         "daily",
         language_color="#dea584",
+        source="github",
     ),
     Entry(
         "repository",
@@ -47,6 +49,7 @@ DEMO = [
         811,
         "daily",
         language_color="#3178c6",
+        source="github",
     ),
     Entry(
         "repository",
@@ -55,9 +58,10 @@ DEMO = [
         "Silence noisy notifications on macOS with simple rules.",
         "Swift",
         2_318,
-        402,
+        None,
         "daily",
         language_color="#f05138",
+        source="bestgithubrepos-picks",
     ),
     Entry(
         "repository",
@@ -69,24 +73,33 @@ DEMO = [
         4_118,
         "weekly",
         language_color="#3572a5",
+        source="github",
     ),
 ]
 
 
-def write_svg(path: Path) -> None:
-    """Write the first run, which lists the demo entries, and a second run that finds nothing.
-
-    Args:
-        path: Where to write the SVG file.
-    """
-    pages = [Page("repository", time_range) for time_range in RANGES]
+def picture() -> str:
+    """Return the SVG image of a first run with new entries and a second that finds nothing."""
+    # What `trending-new` checks without options: every list of every source.
+    pages = plan_fetch("repository", record=True).pages
     batches = [
         (page, found)
         for page in pages
-        if (found := [entry for entry in DEMO if entry.trending_range == page.time_range])
+        if (
+            found := [
+                entry
+                for entry in DEMO
+                if (entry.trending_range, entry.source) == (page.time_range, page.source)
+            ]
+        )
     ]
-    # The first repository is on the weekly list as well, so the picture shows that note.
-    also_listed = {DEMO[0].key: (pages[1],)}
+    # The first repository is on two more lists, so the picture shows that note.
+    also_listed = {
+        DEMO[0].key: (
+            Page("repository", "daily", source="bestgithubrepos-trending"),
+            Page("repository", "weekly"),
+        )
+    }
     # Empty environment so TERM=dumb or COLUMNS on the caller's machine cannot override width.
     console = Console(
         record=True,
@@ -102,14 +115,14 @@ def write_svg(path: Path) -> None:
     now = datetime(2026, 1, 1, tzinfo=UTC)
     scene = Group(
         prompt,
-        render.fetched_view(batches, also_listed=also_listed),
+        render.fetched_view(batches, also_listed=also_listed, recorded=True),
         "",
         prompt,
         render.nothing_new_line(pages, CHECKED, now - timedelta(seconds=30), now=now),
     )
     console.print(Padding(scene, (1, PADDING)))
-    path.write_text(console.export_svg(title="trending-new"), encoding="utf-8")
+    return console.export_svg(title="trending-new")
 
 
 if __name__ == "__main__":
-    write_svg(Path(sys.argv[1]))
+    Path(sys.argv[1]).write_text(picture(), encoding="utf-8")

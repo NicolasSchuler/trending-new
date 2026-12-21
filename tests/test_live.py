@@ -20,11 +20,15 @@ class LiveSmokeTests(unittest.TestCase):
     """Tests that the page parsers still match what the upstream sites serve."""
 
     def run_tool(self, *arguments: str) -> subprocess.CompletedProcess[str]:
-        """Run the tool against live sources with `--json --peek` and temporary state."""
+        """Run the tool against live sources with `--json --peek` and temporary state.
+
+        A check succeeds without the pages that it could not read, so a page that is missing
+        fails the test here.
+        """
         with tempfile.TemporaryDirectory() as data_home:
             environment = os.environ.copy()
             environment["XDG_DATA_HOME"] = data_home
-            return subprocess.run(
+            result = subprocess.run(
                 [sys.executable, "-m", "trending_new", *arguments, "--json", "--peek"],
                 env=environment,
                 text=True,
@@ -32,6 +36,8 @@ class LiveSmokeTests(unittest.TestCase):
                 timeout=120,
                 check=False,
             )
+        self.assertNotIn("Could not check", result.stderr)
+        return result
 
     def records(self, *arguments: str) -> list[dict]:
         """Return the records of a run, which must succeed and list something."""

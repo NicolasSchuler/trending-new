@@ -7,17 +7,21 @@ import sys
 import unittest
 from datetime import UTC, date, datetime, timedelta
 from io import StringIO
+from typing import Any
 from unittest.mock import patch
 
 from tests.support import TerminalStream, developer, render, repository
-from trending_new.formatting import format_count
-from trending_new.models import Entry, Page
+from trending_new import arguments
+from trending_new.formatting import format_count, join_words
+from trending_new.models import Entry, FailedPage, Page
 from trending_new.render import (
+    LONG_FIRST_CHECK,
     DeveloperColumns,
     DeveloperList,
     EntryList,
     RepositoryColumns,
     day_label,
+    failure_lines,
     fetched_view,
     history_view,
     json_text,
@@ -54,6 +58,13 @@ class FormatTests(unittest.TestCase):
         for value, expected in cases:
             with self.subTest(value=value):
                 self.assertEqual(format_count(value), expected)
+
+    def test_words_are_joined_and_long_lists_are_counted(self):
+        names = ["a", "b", "c", "d", "e"]
+        for count, expected in ((0, ""), (1, "a"), (2, "a or b"), (3, "a, b, or c")):
+            self.assertEqual(join_words(names[:count], "or"), expected)
+        self.assertEqual(join_words(names[:4], "and", most=3), "a, b, c, and d")
+        self.assertEqual(join_words(names, "and", most=3), "a, b, c, and 2 more")
 
     def test_relative_times(self):
         now = datetime(2026, 3, 10, 12, tzinfo=UTC)
@@ -119,10 +130,32 @@ class EntryListTests(unittest.TestCase):
         lines = render(EntryList([self.entry]), width=20).splitlines()
 
         self.assertTrue(all(len(line) <= 20 for line in lines), lines)
-        self.assertEqual(
-            [line.strip() for line in lines[:3]],
-            ["owner/repository", "● Python   ★ 18.4k", "↑ 13.6k"],
+        self.assertEqual(lines[:3], ["owner/repository", "● Python   ★ 18.4k", "↑ 13.6k"])
+
+    def test_a_range_stays_with_its_gain_at_every_width(self):
+        other = repository(
+            "a/b", language="Jupyter Notebook", stars=123_800, gained_stars=3, description=""
         )
+        entries = EntryList([self.entry, other], with_range=True)
+
+        for width in range(20, 60):
+            with self.subTest(width=width):
+                lines = render(entries, width=width).splitlines()
+                self.assertLessEqual(max(len(line) for line in lines), width)
+                self.assertEqual(sum("k / wk" in line for line in lines), 1, lines)
+                self.assertEqual(sum("3 / day" in line for line in lines), 1, lines)
+
+    def test_values_lose_their_padding_only_when_no_padded_line_fits(self):
+        other = repository("a/b", language="Jupyter Notebook", stars=7, gained_stars=3)
+        entries = EntryList([self.entry, other], with_range=True)
+        padded = "● Python             ★ 18.4k   ↑ 13.6k / wk"
+
+        fitting = render(entries, width=len(padded) + 1).splitlines()
+        narrower = render(entries, width=len(padded)).splitlines()
+
+        self.assertIn(padded, fitting)
+        self.assertIn("● Python   ★ 18.4k   ↑ 13.6k / wk", narrower)
+        self.assertIn("● Jupyter Notebook   ★ 7   ↑ 3 / day", narrower)
 
     def test_gains_name_their_range_only_when_asked(self):
         self.assertNotIn("/ wk", render(EntryList([self.entry])))
@@ -306,11 +339,27 @@ def headings(output: str) -> list[str]:
     return [line.rstrip("━─ ") for line in output.splitlines() if line.endswith(("━", "─"))]
 
 
+Batches = list[tuple[Page, list[Entry]]]
+
+
+def shown(batches: Batches, *, width: int = 100, terminal: bool = False, **options: Any) -> str:
+    """Return what a check prints for these entries.
+
+    Args:
+        batches: The pages with their new entries.
+        width: The console width in columns.
+        terminal: Whether to keep colours and links, as `tests.support.render` describes.
+        **options: Further arguments of `fetched_view`; by default the check records.
+    """
+    options.setdefault("recorded", True)
+    return render(fetched_view(batches, **options), width=width, terminal=terminal)
+
+
 class FetchedViewTests(unittest.TestCase):
     """Tests for the output of a fetch."""
 
     def test_empty_batches_produce_no_listing(self):
-        self.assertEqual(render(fetched_view([])), "")
+        self.assertEqual(shown([]), "")
 
     def test_a_list_starts_with_a_rule_that_names_it_and_counts_its_entries(self):
         cases = (
@@ -329,7 +378,7 @@ class FetchedViewTests(unittest.TestCase):
         )
         for page, entries, title in cases:
             with self.subTest(page=page):
-                first = render(fetched_view([(page, entries)])).splitlines()[0]
+                first = shown([(page, entries)]).splitlines()[0]
                 self.assertEqual(first, f"{title} " + "━" * (100 - len(title) - 1))
 
     def test_a_page_starts_with_a_rule_that_names_its_source_and_filters(self):
@@ -355,7 +404,7 @@ class FetchedViewTests(unittest.TestCase):
         for page, title in cases:
             with self.subTest(page=page):
                 entry = developer("alice") if page.kind == "developer" else repository("a/b")
-                lines = render(fetched_view([(page, [entry])])).splitlines()
+                lines = shown([(page, [entry])]).splitlines()
                 self.assertEqual(lines[1], "")
                 self.assertEqual(lines[2], f"{title} " + "─" * (100 - len(title) - 1))
                 self.assertTrue(lines[3].startswith(entry.identifier), "no gap before the entries")
@@ -370,16 +419,14 @@ class FetchedViewTests(unittest.TestCase):
             (weekly, [repository("e/f", description="")]),
         ]
 
-        lines = [line.rstrip("━─ ") for line in render(fetched_view(batches)).splitlines()]
+        lines = [line.rstrip("━─ ") for line in shown(batches).splitlines()]
 
         self.assertEqual(lines[0:3], ["Daily · 2 new repositories", "", "GitHub Trending · 1 new"])
         self.assertEqual(lines[4:6], ["", "Best GitHub Repos picks · 1 new"])
         self.assertEqual(lines[7:12], ["", "", "Weekly · 1 new repository", "", "GitHub Trending"])
 
     def test_the_list_name_stands_out_from_the_entry_names(self):
-        output = render(
-            fetched_view([(Page("repository", "daily"), [repository("a/b")])]), terminal=True
-        )
+        output = shown([(Page("repository", "daily"), [repository("a/b")])], terminal=True)
 
         self.assertIn("\x1b[1;35mDaily", output, "bold magenta; entry names are bold cyan")
         self.assertIn("\x1b[1;35m━", output)
@@ -401,7 +448,7 @@ class FetchedViewTests(unittest.TestCase):
             ),
         ]
 
-        rows = [line.rstrip() for line in render(fetched_view(batches)).splitlines() if "★" in line]
+        rows = [line.rstrip() for line in shown(batches).splitlines() if "★" in line]
 
         self.assertTrue(rows[0].endswith("↑ 100 / day"), rows[0])
         self.assertTrue(rows[1].endswith("↑ 100 / wk"), rows[1])
@@ -409,7 +456,7 @@ class FetchedViewTests(unittest.TestCase):
         self.assertEqual(rows[0].index("●"), rows[2].index("●"), "sections share their columns")
 
     def test_a_single_list_still_names_itself_on_every_row(self):
-        output = render(fetched_view([(Page("repository", "daily"), [repository("a/b")])]))
+        output = shown([(Page("repository", "daily"), [repository("a/b")])])
 
         self.assertIn("↑ 100 / day", output)
 
@@ -427,29 +474,30 @@ class FetchedViewTests(unittest.TestCase):
             other.key: (Page("repository", "daily", "python"),),
         }
 
-        output = render(fetched_view([(daily, [entry, other])], also_listed=also_listed))
+        output = shown([(daily, [entry, other])], also_listed=also_listed)
 
         self.assertEqual(
             [line for line in output.splitlines() if line.startswith("also")],
-            ["also Best GitHub Repos picks · weekly · weekly Best GitHub Repos trending · monthly"],
+            [
+                "also weekly · monthly · Best GitHub Repos trending · Best GitHub Repos picks",
+            ],
         )
 
-    def test_the_note_tells_a_pick_on_this_list_from_a_pick_on_another(self):
-        daily = Page("repository", "daily")
-        same_list, other_list = repository("a/b"), repository("c/d")
-        also_listed = {
-            same_list.key: (
-                Page("repository", "daily", source="bestgithubrepos-picks"),
-                Page("repository", "weekly"),
-            ),
-            other_list.key: (Page("repository", "weekly", source="bestgithubrepos-picks"),),
-        }
+    def test_the_longest_note_fits_an_80_column_terminal(self):
+        entry = repository("a/b")
+        everywhere = tuple(
+            Page("repository", period, source=source)
+            for period in ("daily", "weekly", "monthly")
+            for source in ("github", "bestgithubrepos-trending", "bestgithubrepos-picks")
+        )
 
-        output = render(fetched_view([(daily, [same_list, other_list])], also_listed=also_listed))
+        output = shown(
+            [(everywhere[0], [entry])], width=80, also_listed={entry.key: everywhere[1:]}
+        )
 
-        self.assertEqual(
-            [line for line in output.splitlines() if line.startswith("also")],
-            ["also Best GitHub Repos picks · weekly", "also weekly Best GitHub Repos picks"],
+        self.assertIn(
+            "also weekly · monthly · Best GitHub Repos trending · Best GitHub Repos picks",
+            output.splitlines(),
         )
 
     def test_a_developer_on_further_lists_says_which_beside_the_details(self):
@@ -457,7 +505,7 @@ class FetchedViewTests(unittest.TestCase):
         developers = [developer("alice", "Alice A.", "alice/widget"), developer("bob")]
         also_listed = {developers[0].key: (Page("developer", "monthly"),)}
 
-        lines = render(fetched_view([(weekly, developers)], also_listed=also_listed)).splitlines()
+        lines = shown([(weekly, developers)], also_listed=also_listed).splitlines()
 
         self.assertEqual(
             lines[3].rstrip(), "alice   Alice A.   alice/widget   weekly · also monthly"
@@ -473,51 +521,97 @@ class FetchedViewTests(unittest.TestCase):
             (Page("repository", "monthly"), [repository("g/h", trending_range="monthly")]),
         ]
 
-        output = render(fetched_view(batches))
+        output = shown(batches)
 
         self.assertEqual(
-            output.splitlines()[-5:],
+            output.splitlines()[-6:],
             [
                 "",
                 "─" * 100,
                 "4 new repositories · daily 3 · monthly 1",
                 "GitHub Trending 3 · Best GitHub Repos picks 1",
                 "★ total stars · ↑ gained in the list's period · pick: curated, no gain",
+                "recorded in your history",
             ],
         )
         self.assertEqual(output.count("total stars"), 1)
 
     def test_summary_of_one_list_from_one_source_has_no_breakdown(self):
-        repositories = render(fetched_view([(Page("repository", "daily"), [repository("a/b")])]))
-        picks = render(
-            fetched_view(
-                [
-                    (
-                        Page("repository", "daily", source="bestgithubrepos-picks"),
-                        [repository("a/b", gained_stars=None, source="bestgithubrepos-picks")],
-                    )
-                ]
-            )
+        repositories = shown([(Page("repository", "daily"), [repository("a/b")])])
+        picks = shown(
+            [
+                (
+                    Page("repository", "daily", source="bestgithubrepos-picks"),
+                    [repository("a/b", gained_stars=None, source="bestgithubrepos-picks")],
+                )
+            ]
         )
-        developers = render(fetched_view([(Page("developer", "weekly"), [developer("alice")])]))
+        developers = shown([(Page("developer", "weekly"), [developer("alice")])])
 
         self.assertEqual(
-            repositories.splitlines()[-2:],
+            repositories.splitlines()[-3:-1],
             ["1 new repository", "★ total stars · ↑ gained in the list's period"],
         )
         self.assertEqual(
-            picks.splitlines()[-2:], ["1 new repository", "★ total stars · pick: curated, no gain"]
+            picks.splitlines()[-3:-1],
+            ["1 new repository", "★ total stars · pick: curated, no gain"],
         )
-        self.assertEqual(developers.splitlines()[-2:], ["─" * 100, "1 new developer"])
+        self.assertEqual(developers.splitlines()[-3:-1], ["─" * 100, "1 new developer"])
+
+    def test_the_last_line_says_whether_the_entries_were_recorded(self):
+        for page, entry in (
+            (Page("repository", "daily"), repository("a/b")),
+            (Page("developer", "daily"), developer("alice")),
+        ):
+            with self.subTest(kind=page.kind):
+                batches = [(page, [entry])]
+                self.assertEqual(shown(batches).splitlines()[-1], "recorded in your history")
+                self.assertEqual(
+                    shown(batches, recorded=False, first_check=True).splitlines()[-1],
+                    "preview · nothing was recorded",
+                )
+
+    def test_a_long_first_check_explains_how_to_start_smaller(self):
+        def closing(kind: str, count: int, **options: bool) -> list[str]:
+            """Return the lines after the one that says that the entries were recorded."""
+            page = (
+                Page("developer", "daily") if kind == "developer" else Page("repository", "daily")
+            )
+            entries = [
+                developer(f"name-{number}") if kind == "developer" else repository(f"a/{number}")
+                for number in range(count)
+            ]
+            lines = shown([(page, entries)], width=80, **options).splitlines()
+            return lines[lines.index("recorded in your history") + 1 :]
+
+        long = LONG_FIRST_CHECK + 1
+        self.assertEqual(
+            closing("repository", long, first_check=True),
+            [
+                "There was no history of repositories yet, so everything listed was new.",
+                "Too many? Undo with trending-new forget --last-run, then use --limit 20.",
+            ],
+        )
+        self.assertIn(
+            "Undo with trending-new forget -d --last-run,",
+            closing("developer", long, first_check=True)[1],
+        )
+        self.assertEqual(closing("repository", LONG_FIRST_CHECK, first_check=True), [])
+        self.assertEqual(closing("repository", long), [], "later checks are long for other reasons")
+        self.assertEqual(
+            arguments.parse_arguments(["forget", "-d", "--last-run"]),
+            arguments.ForgetLastRunCommand("developer"),
+            "the advice names a command that exists",
+        )
 
     def test_legend_is_shortened_instead_of_wrapped_on_a_narrow_terminal(self):
         pick = repository("c/d", gained_stars=None, source="bestgithubrepos-picks")
-        view = fetched_view([(Page("repository", "daily"), [repository("a/b"), pick])])
+        batches = [(Page("repository", "daily"), [repository("a/b"), pick])]
         full = "★ total stars · ↑ gained in the list's period · pick: curated, no gain"
 
-        self.assertEqual(render(view, width=len(full)).splitlines()[-1], full)
+        self.assertEqual(shown(batches, width=len(full)).splitlines()[-2], full)
         self.assertEqual(
-            render(view, width=len(full) - 1).splitlines()[-1],
+            shown(batches, width=len(full) - 1).splitlines()[-2],
             "★ total · ↑ gained · pick: curated",
         )
 
@@ -525,11 +619,11 @@ class FetchedViewTests(unittest.TestCase):
         bare = repository("a/b", language=None, stars=None, gained_stars=None)
         gain_only = repository("c/d", stars=None)
 
-        nothing = render(fetched_view([(Page("repository", "daily"), [bare])])).splitlines()
-        gain = render(fetched_view([(Page("repository", "daily"), [gain_only])])).splitlines()
+        nothing = shown([(Page("repository", "daily"), [bare])]).splitlines()
+        gain = shown([(Page("repository", "daily"), [gain_only])]).splitlines()
 
-        self.assertEqual(nothing[-1], "1 new repository")
-        self.assertEqual(gain[-1], "↑ gained in the list's period")
+        self.assertEqual(nothing[-2], "1 new repository")
+        self.assertEqual(gain[-2], "↑ gained in the list's period")
 
     def test_rows_do_not_end_in_spaces_after_a_short_list_name(self):
         batches = [
@@ -537,16 +631,16 @@ class FetchedViewTests(unittest.TestCase):
             (Page("repository", "weekly"), [repository("c/d", trending_range="weekly")]),
         ]
 
-        rows = [line for line in render(fetched_view(batches)).splitlines() if "★" in line]
+        rows = [line for line in shown(batches).splitlines() if "★" in line]
 
         self.assertTrue(rows[1].endswith("↑ 100 / wk"), repr(rows[1]))
         self.assertEqual(rows[0].index("↑"), rows[1].index("↑"), "the columns still line up")
 
     def test_summary_says_how_many_entries_a_limit_left_out(self):
-        view = fetched_view([(Page("repository", "daily"), [repository("a/b")])], withheld=12)
+        output = shown([(Page("repository", "daily"), [repository("a/b")])], withheld=12)
 
         self.assertEqual(
-            render(view).splitlines()[-3:-1],
+            output.splitlines()[-4:-2],
             ["1 of 13 new repositories", "12 more not shown · they stay new"],
         )
 
@@ -557,18 +651,18 @@ class FetchedViewTests(unittest.TestCase):
             for source in ("github", "bestgithubrepos-trending", "bestgithubrepos-picks")
         ]
 
-        lines = render(fetched_view(batches), width=80).splitlines()
+        lines = shown(batches, width=80).splitlines()
 
         self.assertEqual(max(len(line) for line in lines), 80)
         self.assertEqual(len(headings("\n".join(lines))), 3 + 9 + 1)
         self.assertEqual(
-            lines[-2],
+            lines[-3],
             "GitHub Trending 3 · Best GitHub Repos trending 3 · Best GitHub Repos picks 3",
         )
 
     def test_output_is_no_wider_than_the_limit(self):
         entry = repository("a/b", description="word " * 60)
-        output = render(fetched_view([(Page("repository", "daily"), [entry])]), width=160)
+        output = shown([(Page("repository", "daily"), [entry])], width=160)
 
         lines = output.splitlines()
 
@@ -701,6 +795,22 @@ class NothingNewTests(unittest.TestCase):
             "Nothing new · 46 repositories checked across 3 lists · last new entry 2 days ago",
         )
 
+    def test_a_list_from_several_sources_counts_once(self):
+        def pages(*ranges):
+            return [
+                Page("repository", time_range, source=source)
+                for time_range in ranges
+                for source in ("github", "bestgithubrepos-trending", "bestgithubrepos-picks")
+            ]
+
+        self.assertEqual(
+            self.line(pages("daily", "weekly", "monthly"), 162, None),
+            "Nothing new · 162 repositories checked across 3 lists",
+        )
+        self.assertEqual(
+            self.line(pages("daily"), 40, None), "Nothing new · 40 repositories checked"
+        )
+
     def test_names_the_filters_of_a_single_range(self):
         pages = [Page("repository", "daily", language, "en") for language in ("python", "rust")]
 
@@ -774,6 +884,71 @@ class NothingNewTests(unittest.TestCase):
         )
 
 
+class FailureTests(unittest.TestCase):
+    """Tests for naming the pages that are missing from a check."""
+
+    PAGES = tuple(
+        Page("repository", period, source=source)
+        for period in ("daily", "weekly", "monthly")
+        for source in ("github", "bestgithubrepos-trending", "bestgithubrepos-picks")
+    )
+
+    def lines(self, *missing: Page, reason: str = "it broke", advice: str = "Fix it.") -> list[str]:
+        """Return what is said when some of the default pages are missing for one reason."""
+        return failure_lines(self.PAGES, [FailedPage(page, reason, advice) for page in missing])
+
+    def test_a_page_is_named_with_the_reason_and_the_advice(self):
+        self.assertEqual(
+            self.lines(self.PAGES[0]),
+            ["Could not check GitHub Trending (daily): it broke. Fix it."],
+        )
+        self.assertEqual(
+            self.lines(self.PAGES[0], advice=""),
+            ["Could not check GitHub Trending (daily): it broke."],
+        )
+
+    def test_a_site_stands_for_its_pages_when_all_of_them_are_missing(self):
+        best = [page for page in self.PAGES if page.site == "Best GitHub Repos"]
+
+        self.assertEqual(
+            self.lines(*best), ["Could not check Best GitHub Repos: it broke. Fix it."]
+        )
+        self.assertEqual(
+            self.lines(*self.PAGES),
+            ["Could not check GitHub and Best GitHub Repos: it broke. Fix it."],
+        )
+        self.assertEqual(
+            failure_lines(self.PAGES[:1], [FailedPage(self.PAGES[0], "it broke")]),
+            ["Could not check GitHub Trending (daily): it broke."],
+            "a single page is more exact than its site",
+        )
+
+    def test_many_missing_pages_are_counted(self):
+        best = [page for page in self.PAGES if page.site == "Best GitHub Repos"]
+
+        self.assertEqual(
+            self.lines(*best[:-1]),
+            [
+                "Could not check Best GitHub Repos trending (daily), Best GitHub Repos picks"
+                " (daily), Best GitHub Repos trending (weekly), and 2 more: it broke. Fix it."
+            ],
+        )
+
+    def test_each_cause_has_a_line(self):
+        daily, weekly = Page("repository", "daily"), Page("repository", "weekly")
+
+        self.assertEqual(
+            failure_lines(
+                [daily, weekly],
+                [FailedPage(daily, "it is gone", "Look."), FailedPage(weekly, "it is slow")],
+            ),
+            [
+                "Could not check GitHub Trending (daily): it is gone. Look.",
+                "Could not check GitHub Trending (weekly): it is slow.",
+            ],
+        )
+
+
 class JsonTests(unittest.TestCase):
     """Tests for the JSON output."""
 
@@ -802,6 +977,7 @@ class JsonTests(unittest.TestCase):
                 "language_color": "#3572a5",
                 "first_seen_at": "2026-03-10T12:30:00+00:00",
                 "source": None,
+                "also_listed": None,
             },
         )
         self.assertEqual(list(first), list(second))
@@ -809,6 +985,30 @@ class JsonTests(unittest.TestCase):
         self.assertIsNone(second["first_seen_at"])
         self.assertEqual(second["popular_repo"], "alice/widget")
         self.assertIn("Schnell — 快", text, "non-ASCII text is written as-is")
+
+    def test_a_check_names_the_exact_further_lists_of_an_entry(self):
+        shared = repository("a/b", source="github")
+        alone = repository("c/d", source="github")
+        also_listed = {
+            shared.key: (
+                Page("repository", "daily", "rust"),
+                Page("repository", "daily", "rust", source="bestgithubrepos-picks"),
+                Page("repository", "weekly", "python"),
+                Page("repository", "weekly", "rust"),
+            )
+        }
+
+        first, second = json.loads(json_text([shared, alone], also_listed=also_listed))
+
+        self.assertEqual(
+            first["also_listed"],
+            [
+                {"trending_range": "daily", "source": "bestgithubrepos-picks"},
+                {"trending_range": "weekly", "source": "github"},
+            ],
+            "another language filter is not another list",
+        )
+        self.assertEqual(second["also_listed"], [], "a check knows that there is no other list")
 
     def test_no_entries_give_an_empty_array(self):
         self.assertEqual(json_text([]), "[]")

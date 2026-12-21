@@ -14,12 +14,17 @@ concurrency:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    name: test (${{ matrix.python }}${{ matrix.runner == 'macos-latest' && ', macOS' || '' }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.11", "3.15"]
+        runner: [ubuntu-latest]
+        python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+        include:
+          # Brings zsh and the old bash of macOS, for which there are completion scripts too.
+          - { runner: macos-latest, python: "3.15" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,6 +41,11 @@ jobs:
         env:
           PYTHON_VERSION: ${{ matrix.python }}
         run: uv sync --locked --python "$PYTHON_VERSION"
+      - name: Install the shells that the completion tests need
+        if: matrix.python == '3.11'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes fish zsh
       - name: Audit locked dependencies
         if: matrix.python == '3.11'
         run: uv audit --locked

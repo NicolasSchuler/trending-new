@@ -1,4 +1,6 @@
-"""Text and symbols shared by terminal listings and the interactive picker."""
+"""Text and symbols shared by terminal listings, messages, and the interactive picker."""
+
+from collections.abc import Sequence
 
 from trending_new.models import Entry
 
@@ -27,6 +29,22 @@ def format_count(value: int) -> str:
         if scaled < _THOUSAND:
             return f"{scaled:g}{suffix}"
     return f"{round(value / 1_000_000_000, 1):g}b"
+
+
+def join_words(words: Sequence[str], conjunction: str, *, most: int | None = None) -> str:
+    """Join words as English does: "a", "a or b", or "a, b, or c".
+
+    Args:
+        words: The words to join.
+        conjunction: What stands before the last one.
+        most: How many to name before counting the rest, as in "a, b, and 7 more". A single
+            word more than that is named too, because counting it would not be shorter.
+    """
+    if most is not None and len(words) > most + 1:
+        words = [*words[:most], f"{len(words) - most} more"]
+    if len(words) <= 2:  # noqa: PLR2004 - two words need no comma
+        return f" {conjunction} ".join(words)
+    return f"{', '.join(words[:-1])}, {conjunction} {words[-1]}"
 
 
 def display_name(developer: Entry) -> str:

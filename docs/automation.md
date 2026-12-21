@@ -1,6 +1,6 @@
 # Use trending-new in scripts
 
-[Install](install.md) · [Guide](guide.md) · **Automation** · [Troubleshooting](troubleshooting.md) · [Reference](reference.md)
+[Install](install.md) · [Guide](guide.md) · [Options](options.md) · **Automation** · [Troubleshooting](troubleshooting.md) · [Reference](reference.md)
 
 **A check with `--json` alone records the entries it prints.** Decide whether a script should affect what you see next time you open a terminal.
 
@@ -8,7 +8,7 @@
 - To send each project to a scheduled job once, [give the job its own history](#schedule-a-daily-check).
 - To work with entries you’ve already seen, [read your history](#export-your-history).
 
-**Release 0.1.0 can record entries before it writes JSON.** If a check fails on that version, look in history before retrying. For the [recording behaviour](reference.md#recording) described here, upgrade to 0.2.0 or later with [Homebrew](install.md#with-homebrew), [uv](install.md#with-uv), or a [prebuilt binary](install.md#prebuilt-binary).
+**A check can miss a page and still succeed.** If a site is down, the check returns and records everything else, names the missing pages on standard error in a line with *Could not check*, and exits with status 0. What is missing stays new, so a later run returns it. The status is 1 only if no page arrived or the request itself was wrong. See [when a page fails](reference.md#when-a-page-fails).
 
 ## Get new entries as JSON
 
@@ -16,7 +16,7 @@
 trending-new daily --peek --json
 ```
 
-A successful check writes one JSON array to standard output. An empty array (`[]`) is a valid result. Retry notes and errors go to standard error. See the [JSON fields and examples](reference.md#json-output).
+A successful check writes one JSON array to standard output. An empty array (`[]`) is a valid result. Retry notes, missing pages, and errors go to standard error. See the [JSON fields and examples](reference.md#json-output).
 
 To get just the repository URLs with [jq](https://jqlang.org/), check that the command succeeded before passing the array to `jq`.
 
@@ -63,7 +63,7 @@ Use an **absolute path** for `XDG_DATA_HOME`. A relative path is ignored, so the
 sh "$HOME/trending-daily.sh"
 ```
 
-Look for a dated `.json` file in `~/trending`. A failed check can leave a `.part` file. Check the error before using its contents. If the final move failed, the job may already have recorded the results.
+Look for a dated `.json` file in `~/trending`. A failed check can leave a `.part` file. Check the error before using its contents. If only the final `mv` failed, the `.part` file holds the complete results. They’re already recorded, so rename the file instead of repeating the check.
 
 **4. Schedule it.** For a check at 09:00 every day, add this line to your crontab.
 

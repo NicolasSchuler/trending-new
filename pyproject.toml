@@ -54,6 +54,11 @@ dev = [
 # Only needed to build the standalone executables: `uv sync --group build`.
 build = ["pyinstaller>=6,<7"]
 
+# Leave a release a week in which problems can surface before it is locked. This belongs here
+# rather than in a personal uv configuration, which `uv.lock` would then disagree with.
+[tool.uv]
+exclude-newer = "7 days"
+
 [tool.hatch.version]
 path = "src/trending_new/__init__.py"
 
@@ -64,6 +69,10 @@ packages = ["src/trending_new"]
 branch = true
 source = ["src/trending_new"]
 patch = ["subprocess"]
+
+[tool.coverage.report]
+precision = 1
+fail_under = 99
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -88,7 +97,7 @@ missing-override-decorator = "ignore"
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-src = ["src"]
+src = [".", "src"]
 # The launcher for source checkouts has no file extension.
 extend-include = ["trending-new"]
 

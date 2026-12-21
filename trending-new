@@ -28,8 +28,9 @@ def main():
     in_environment = Path(sys.prefix).resolve() == environment.resolve()
     if python.exists() and not in_environment and not handed_over:
         os.environ[HANDED_OVER] = "1"
-        # The arguments go to the same program unchanged; no shell is involved.
-        os.execv(str(python), [str(python), str(launcher), *sys.argv[1:]])  # noqa: S606
+        # The arguments go to the same program unchanged.
+        arguments = [str(python), str(launcher), *sys.argv[1:]]
+        os.execv(str(python), arguments)  # noqa: S606 - no shell is involved
 
     setup_hint = "Run `uv sync` in {} to set up its environment.".format(checkout)
     if sys.version_info < MINIMUM_PYTHON:
@@ -42,8 +43,7 @@ def main():
         )
     sys.path.insert(0, str(checkout / "src"))
     try:
-        # Imported here because it only works once the interpreter and the path are right.
-        from trending_new.cli import main as run  # noqa: PLC0415
+        from trending_new.cli import main as run  # noqa: PLC0415 - needs the path set above
 
         # Fetch commands load their HTTP and HTML dependencies during dispatch.
         run()

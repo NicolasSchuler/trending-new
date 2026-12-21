@@ -1,0 +1,48 @@
+# Check every day that GitHub Trending and Best GitHub Repos still serve pages that the parsers
+# understand, so that a change there is noticed before users run into it. GitHub reports a
+# failed run to whoever last edited the schedule.
+name: Live check
+
+on:
+  schedule:
+    - cron: "23 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live
+  cancel-in-progress: true
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: latest-known
+          require-checksums: true
+          enable-cache: true
+      - name: Install the locked dependencies
+        run: uv sync --locked
+      - name: Parse the live pages
+        env:
+          TRENDING_NEW_LIVE: "1"
+        # A site can be down for a moment, but a change of its pages fails every time.
+        run: |
+          attempt=1
+          until uv run --no-sync pytest -v tests/test_live.py; do
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            attempt=$((attempt + 1))
+            sleep 120
+          done

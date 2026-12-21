@@ -1,13 +1,13 @@
 # Install trending-new
 
-**Install** · [Guide](guide.md) · [Automation](automation.md) · [Troubleshooting](troubleshooting.md) · [Reference](reference.md)
+**Install** · [Guide](guide.md) · [Options](options.md) · [Automation](automation.md) · [Troubleshooting](troubleshooting.md) · [Reference](reference.md)
 
 - **[With Homebrew](#with-homebrew)** you get the latest release for macOS or Linux via `NicolasSchuler/tap`, with no Python setup.
 - **[With uv](#with-uv)** you get the released package from PyPI (or the code on `main` with Git).
 - **[With a prebuilt binary](#prebuilt-binary)** you get the latest release for macOS or Linux directly from GitHub.
 - **[From a checkout](../CONTRIBUTING.md#set-up)** you can run and change the source code.
 
-Already installed? See [upgrading, switching, and uninstalling](#upgrade-uninstall-and-start-over).
+Already installed? [Complete commands with Tab](#complete-commands-with-tab), or see [upgrading, switching, and uninstalling](#upgrade-uninstall-and-start-over).
 
 ## With Homebrew
 
@@ -51,11 +51,11 @@ To install the development branch (`main`) or pin a Git tag, install from GitHub
 uv tool install git+https://github.com/NicolasSchuler/trending-new
 ```
 
-To pin a release from Git, append `@` and its full tag from the [releases page](https://github.com/NicolasSchuler/trending-new/releases) to the URL. Release 0.1.0 predates uv tool installation.
+To pin a release from Git, append `@` and its full tag from the [releases page](https://github.com/NicolasSchuler/trending-new/releases) to the URL.
 
 ## Prebuilt binary
 
-The [latest release](https://github.com/NicolasSchuler/trending-new/releases/latest) includes prebuilt executables for macOS and Linux. Release 0.1.0 displays a table and supports `--help`, and predates `--version` and the separate command help screens; see the [0.1.0 usage examples](https://github.com/NicolasSchuler/trending-new/blob/v0.1.0/README.md) if you still have that version.
+The [latest release](https://github.com/NicolasSchuler/trending-new/releases/latest) includes prebuilt executables for macOS and Linux.
 
 ### Choose a download
 
@@ -129,6 +129,16 @@ If the command prints nothing, add the folder to your shell’s search path.
 - In **fish**, run `fish_add_path ~/.local/bin`.
 
 Open a new terminal and try `trending-new --help` again.
+
+## Complete commands with Tab
+
+Your shell can complete commands, options, and sources when you press Tab. Homebrew installs the scripts for this; if nothing happens, [let your shell load them](https://docs.brew.sh/Shell-Completion). With any other installation, set up your shell once.
+
+- In **Bash**, add `eval "$(trending-new completion bash)"` to `~/.bashrc`, or to `~/.bash_profile` for a macOS login shell.
+- In **zsh**, add `eval "$(trending-new completion zsh)"` to `~/.zshrc`, below the line that runs `compinit`. If there is none, add `autoload -Uz compinit && compinit` first.
+- In **fish**, run `trending-new completion fish > ~/.config/fish/completions/trending-new.fish`. Repeat it after an upgrade to get new options.
+
+Open a new terminal, type `trending-new` and a space, and press Tab.
 
 ## Upgrade, uninstall, and start over
 

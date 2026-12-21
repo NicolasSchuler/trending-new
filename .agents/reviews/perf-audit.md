@@ -4,7 +4,7 @@ Evidence-driven performance review for `trending-new`. **Do not propose micro-op
 
 ## 1. Required Evidence Before Proposing Changes
 
-Collect measurements for the target workload (use a throwaway `XDG_DATA_HOME=$(mktemp -d)`):
+Collect measurements for the target workload (use a throwaway `XDG_DATA_HOME`, or `just run`):
 
 - **Local CLI startup latency (lazy-import check):**
   ```bash
@@ -12,8 +12,8 @@ Collect measurements for the target workload (use a throwaway `XDG_DATA_HOME=$(m
   ```
   Verify `requests`, `urllib3`, and `bs4` are not imported by local commands (`--version`, `history`, `forget`).
 - **CPU hot paths:** Run `cProfile` (`uv run python -m cProfile -s cumulative ...`) or `py-spy` on representative workloads (e.g., `history` on 10k+ synthetic rows, multi-page `parsing.parse_page`, `render.history_view` / `render.fetched_view`).
-- **SQLite query plans:** Run `EXPLAIN QUERY PLAN` against a populated schema-v3 database for `seen_keys`, `load_history`, `load_history_entries`, `latest_first_seen`, and `forget_entries`. Verify partial indexes (`seen_identity`, `seen_chronology`, `seen_legacy_identity`) are used rather than full table scans where expected.
-- **Fetch concurrency:** Measure wall-clock fetch fan-out and cancellation latency on failure relative to `MAX_PARALLEL_FETCHES`.
+- **SQLite query plans:** Run `EXPLAIN QUERY PLAN` against a populated database of the current schema (`store.SCHEMA_VERSION`) for `seen_keys`, `load_history`, `load_history_entries`, `latest_first_seen`, `forget_entries`, and `forget_last_run`. Verify partial indexes (`seen_identity`, `seen_chronology`, `seen_legacy_identity`) are used rather than full table scans where expected.
+- **Fetch concurrency:** Measure wall-clock fetch fan-out relative to `MAX_PARALLEL_FETCHES`, and how long a check takes while one site is slow or down. `tests/test_end_to_end.py` has a local server that plays both cases.
 
 ## 2. Audit Checklist
 

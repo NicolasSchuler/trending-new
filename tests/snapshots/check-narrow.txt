@@ -1,0 +1,38 @@
+Daily · 3 new repositories ━━━━━━━━━
+
+GitHub Trending · 2 new ────────────
+acme/rocket-engine
+● Python   ★ 18.4k   ↑ 1.4k / day
+A small engine for large rockets,
+with a simulator that explains every
+step.
+also monthly · Best GitHub Repos
+trending
+
+example-organisation/notebooks-with-
+a-long-name
+● Jupyter Notebook   ★ 987
+↑ 12 / day
+
+Best GitHub Repos picks · 1 new ────
+acme/anvil
+★ 123.8k   pick / day
+Forge things.
+
+
+Weekly · 1 new repository ━━━━━━━━━━
+
+GitHub Trending ────────────────────
+beta/tools
+● Python   ★ 1k   ↑ 100 / wk
+Tools.
+also monthly
+
+────────────────────────────────────
+4 of 7 new repositories · daily 3 ·
+weekly 1
+3 more not shown · they stay new
+GitHub Trending 3 · Best GitHub
+Repos picks 1
+★ total · ↑ gained · pick: curated
+recorded in your history

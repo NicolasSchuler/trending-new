@@ -3,9 +3,11 @@
 import json
 import re
 import shlex
+import tomllib
 import unittest
 from contextlib import redirect_stdout
 from functools import cache
+from importlib.metadata import version
 from io import StringIO
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -13,6 +15,7 @@ from urllib.parse import unquote, urlsplit
 from bs4 import BeautifulSoup
 from markdown_it import MarkdownIt
 
+from docs import demo, options
 from tests.support import repository
 from trending_new import arguments, render
 
@@ -101,6 +104,26 @@ class DocumentationTests(unittest.TestCase):
                         "Use raw.githubusercontent.com for repository images on PyPI",
                     )
 
+    def test_the_options_page_follows_from_the_command_grammar(self):
+        self.assertEqual(
+            (_ROOT / "docs/options.md").read_text(encoding="utf-8"),
+            options.page(),
+            "The page is out of date; run `just options`",
+        )
+
+    def test_the_readme_picture_shows_the_current_output(self):
+        lock = tomllib.loads((_ROOT / "uv.lock").read_text(encoding="utf-8"))
+        locked = next(
+            package["version"] for package in lock["package"] if package["name"] == "rich"
+        )
+        if version("rich") != locked:
+            self.skipTest(f"the picture is drawn with rich {locked}")
+
+        self.assertTrue(
+            (_ROOT / "docs/demo.svg").read_text(encoding="utf-8") == demo.picture(),
+            "The picture is out of date; see “The README picture” in CONTRIBUTING.md",
+        )
+
     def test_documented_commands_parse(self):
         # Match the CLI inside a shell example, stopping at redirection or a pipeline.
         command = re.compile(r'\btrending-new"? +([-a-z][^\n|>)&]*)')
@@ -126,7 +149,7 @@ class DocumentationTests(unittest.TestCase):
         self.assertFalse(command.request.record)
 
     def test_json_examples_have_the_public_fields_for_both_kinds(self):
-        expected = json.loads(render.json_text([repository("owner/project")]))[0]
+        expected = json.loads(render.json_text([repository("owner/project")], also_listed={}))[0]
         kinds = set()
         for code in _page(_ROOT / "docs/reference.md").select("pre code.language-json"):
             entries = json.loads(code.get_text())

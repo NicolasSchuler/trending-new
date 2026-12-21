@@ -6,13 +6,13 @@ from bs4 import BeautifulSoup
 
 from tests.support import saved_page
 from trending_new import PROJECT_URL, parsing
-from trending_new.errors import TrendingError
+from trending_new.errors import PageError, TrendingError
 from trending_new.models import Page
 
 DAILY = Page("repository", "daily")
 # The wording, including the typographic apostrophe, is GitHub's.
 BLANK_STATE = (
-    '<div class="blankslate"><h2 class="blankslate-heading">It looks like we don’t have any '  # noqa: RUF001
+    '<div class="blankslate"><h2 class="blankslate-heading">It looks like we don’t have any '  # noqa: RUF001 - as on GitHub
     "trending repositories for your choices.</h2></div>"
 )
 
@@ -51,7 +51,7 @@ class ParseRepositoriesTests(unittest.TestCase):
             '<link rel="canonical" href="https://[broken">'
             + filter_menu("select-menu-language", "Go"),
         ):
-            with self.subTest(markup=markup), self.assertRaisesRegex(TrendingError, "verify"):
+            with self.subTest(markup=markup), self.assertRaisesRegex(PageError, "does not confirm"):
                 parsing.parse_repositories(document(markup, repository_row("/a/b")), requested)
 
     def test_language_aliases_are_confirmed_by_their_canonical_link(self):
@@ -69,7 +69,7 @@ class ParseRepositoriesTests(unittest.TestCase):
 
     def test_empty_page_rejects_contradictory_filter_menus(self):
         wrong_language = document(filter_menu("select-menu-language", "Go"), BLANK_STATE)
-        with self.assertRaisesRegex(TrendingError, "verify"):
+        with self.assertRaisesRegex(PageError, "does not confirm"):
             parsing.parse_repositories(wrong_language, Page("repository", "daily", "python"))
 
         wrong_spoken = document(
@@ -80,7 +80,7 @@ class ParseRepositoriesTests(unittest.TestCase):
             ),
             BLANK_STATE,
         )
-        with self.assertRaisesRegex(TrendingError, "verify"):
+        with self.assertRaisesRegex(PageError, "does not confirm"):
             parsing.parse_repositories(
                 wrong_spoken, Page("repository", "daily", spoken_language="en")
             )
@@ -113,7 +113,7 @@ class ParseRepositoriesTests(unittest.TestCase):
             valid.replace(link, link + link),
             valid.replace("/trending?", "https://[broken/?"),
         ):
-            with self.subTest(markup=markup), self.assertRaisesRegex(TrendingError, "verify"):
+            with self.subTest(markup=markup), self.assertRaisesRegex(PageError, "does not confirm"):
                 parsing.parse_repositories(document(markup, row), requested)
 
     def test_reads_every_field_of_a_saved_page(self):
@@ -203,7 +203,7 @@ class ParseRepositoriesTests(unittest.TestCase):
 
     def test_nothing_trending_for_a_known_language_is_an_empty_result(self):
         named_blank_state = (
-            '<div class="blankslate"><h2 class="blankslate-heading">It looks like we don’t '  # noqa: RUF001
+            '<div class="blankslate"><h2 class="blankslate-heading">It looks like we don’t '  # noqa: RUF001 - as on GitHub
             "have any trending repositories for COBOL.</h2></div>"
         )
         for blank in (BLANK_STATE, named_blank_state):
@@ -222,8 +222,9 @@ class ParseRepositoriesTests(unittest.TestCase):
     def test_unknown_language_is_reported_by_name(self):
         page = document(filter_menu("select-menu-language", "Any"), BLANK_STATE)
 
-        with self.assertRaisesRegex(TrendingError, 'does not know the language "pythn"'):
+        with self.assertRaisesRegex(TrendingError, 'does not know the language "pythn"') as raised:
             parsing.parse_repositories(page, Page("repository", "daily", "pythn"))
+        self.assertNotIsInstance(raised.exception, PageError, "the whole check is mistaken")
 
     def test_unknown_spoken_language_is_reported_even_when_rows_are_listed(self):
         page = document(
@@ -232,8 +233,9 @@ class ParseRepositoriesTests(unittest.TestCase):
             repository_row("/acme/rocket"),
         )
 
-        with self.assertRaisesRegex(TrendingError, 'spoken language code "zz"'):
+        with self.assertRaisesRegex(TrendingError, 'spoken language code "zz"') as raised:
             parsing.parse_repositories(page, Page("repository", "daily", "python", "zz"))
+        self.assertNotIsInstance(raised.exception, PageError, "the whole check is mistaken")
 
     def test_unfiltered_page_is_not_mistaken_for_an_unknown_filter(self):
         entries = parsing.parse_repositories(saved_page("repositories"), DAILY)
@@ -241,9 +243,11 @@ class ParseRepositoriesTests(unittest.TestCase):
         self.assertEqual(len(entries), 3)
 
     def test_page_without_rows_or_blank_state_is_a_structure_error(self):
-        with self.assertRaisesRegex(TrendingError, "page structure may have changed") as raised:
+        with self.assertRaisesRegex(PageError, "its structure may have changed") as raised:
             parsing.parse_repositories(document("<h2>Unexpected response</h2>"), DAILY)
-        self.assertIn(f"{PROJECT_URL}/issues", str(raised.exception))
+        self.assertRegex(
+            raised.exception.advice, f"^Check for an update .* report it at {PROJECT_URL}/issues"
+        )
 
 
 class ParseDevelopersTests(unittest.TestCase):
@@ -280,9 +284,11 @@ class ParseDevelopersTests(unittest.TestCase):
         self.assertEqual([entry.identifier for entry in developers], ["alice"])
 
     def test_page_without_developers_is_a_structure_error(self):
-        with self.assertRaisesRegex(TrendingError, "page structure may have changed") as raised:
+        with self.assertRaisesRegex(PageError, "its structure may have changed") as raised:
             parsing.parse_developers(document("<h2>Unexpected response</h2>"))
-        self.assertIn(f"{PROJECT_URL}/issues", str(raised.exception))
+        self.assertRegex(
+            raised.exception.advice, f"^Check for an update .* report it at {PROJECT_URL}/issues"
+        )
 
 
 class ParseBestGitHubReposTrendingTests(unittest.TestCase):
@@ -362,7 +368,7 @@ class ParseBestGitHubReposTrendingTests(unittest.TestCase):
         self.assertIsNone(entry.stars)
 
     def test_page_without_rows_is_a_structure_error(self):
-        with self.assertRaisesRegex(TrendingError, "Best GitHub Repos returned no repositories"):
+        with self.assertRaisesRegex(PageError, "the page lists no repositories"):
             parsing.parse_bestgithubrepos_trending_repositories(document("<p>empty</p>"), self.PAGE)
 
 
@@ -400,7 +406,7 @@ class ParseBestGitHubReposDevelopersTests(unittest.TestCase):
             (entry.identifier, entry.description, entry.popular_repo), ("alice", "Alice A.", None)
         )
 
-        with self.assertRaisesRegex(TrendingError, "Best GitHub Repos returned no developers"):
+        with self.assertRaisesRegex(PageError, "the page lists no developers"):
             parsing.parse_bestgithubrepos_developers(document("<p>empty</p>"))
 
 
@@ -443,7 +449,7 @@ class ParseBestGitHubReposPicksTests(unittest.TestCase):
             ["a/b"],
         )
 
-        with self.assertRaisesRegex(TrendingError, "Best GitHub Repos returned no repositories"):
+        with self.assertRaisesRegex(PageError, "the page lists no repositories"):
             parsing.parse_bestgithubrepos_picks(document("<h2>Unexpected</h2>"), self.PAGE)
 
     def test_language_filter_is_verified_on_populated_picks_pages(self):
@@ -460,9 +466,7 @@ class ParseBestGitHubReposPicksTests(unittest.TestCase):
         )
 
         rust_page = Page("repository", "daily", "rust", source="bestgithubrepos-picks")
-        with self.assertRaisesRegex(
-            TrendingError, 'Could not verify the language "rust" on Best GitHub Repos'
-        ):
+        with self.assertRaisesRegex(PageError, 'does not confirm the language "rust"'):
             parsing.parse_bestgithubrepos_picks(matching, rust_page)
 
     def test_parse_page_dispatches_all_sources(self):

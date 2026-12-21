@@ -4,39 +4,24 @@ Periodically review module boundaries, public interfaces, and core invariants wi
 
 ## 1. Gather Structural Inputs First
 
-Read `ARCHITECTURE.md` and `AGENTS.md`, then extract the live import graph and public module skeleton:
+Read `ARCHITECTURE.md` and `AGENTS.md`. `tests/test_architecture.py` keeps the module map there equal to the imports in the code, so start from the map and extract only the public module skeleton:
 
 ```bash
 uv run python -c '
 import ast, pathlib
-root = pathlib.Path("src/trending_new")
-modules = {p.stem for p in root.glob("*.py")}
-for p in sorted(root.glob("*.py")):
-    tree = ast.parse(p.read_text())
-    imports = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            imports.update(a.name for a in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            if node.module == "trending_new":
-                for a in node.names:
-                    imports.add(f"trending_new.{a.name}" if a.name in modules else "trending_new")
-            else:
-                imports.add(node.module)
+for path in sorted(pathlib.Path("src/trending_new").glob("*.py")):
     public = [
-        f"{type(n).__name__} {n.name}"
-        for n in tree.body
-        if isinstance(n, (ast.ClassDef, ast.FunctionDef)) and not n.name.startswith("_")
+        f"{type(node).__name__} {node.name}"
+        for node in ast.parse(path.read_text()).body
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef)) and not node.name.startswith("_")
     ]
-    internal = sorted(i for i in imports if i.startswith("trending_new"))
-    external = sorted(i.split(".")[0] for i in imports if not i.startswith("trending_new"))
-    print(f"{p.stem:12} | internal={internal} | external={external}\n  public={public}")
+    print(f"{path.stem:12} {public}")
 '
 ```
 
 ## 2. Audit Checklist
 
-1. **Layering & dependency direction:** Any cycles, upward imports, or `cli.py` bypasses? Is `fetch` still lazily imported only inside `cli._run_fetch`?
+1. **Layering & dependency direction:** The tests rule out cycles, upward imports, and undocumented ones. Does every import in the map still make sense, and does anything bypass `cli.py`?
 2. **Boundary containment:** Does `argparse.Namespace` stay inside `arguments.py`? Are `models`, `formatting`, `parsing`, `render` views, and `application` free of forbidden I/O, CLI, or browser imports?
 3. **Core invariants:**
    - Network fetches and picker/browser calls happen outside SQLite transactions.

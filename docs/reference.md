@@ -1,22 +1,20 @@
 # trending-new reference
 
-[Install](install.md) · [Guide](guide.md) · [Automation](automation.md) · [Troubleshooting](troubleshooting.md) · **Reference**
+[Install](install.md) · [Guide](guide.md) · [Options](options.md) · [Automation](automation.md) · [Troubleshooting](troubleshooting.md) · **Reference**
 
 [Commands](#commands-and-options) · [Output](#reading-the-output) · [Result lines](#result-lines) · [JSON](#json-output) · [Exit status](#exit-status) · [Environment](#environment-variables) · [Files](#files) · [How a run works](#how-a-run-works)
 
-This page describes the code on this branch. For a released version, follow the documentation at its [release tag](https://github.com/NicolasSchuler/trending-new/releases). For 0.1.0, use the [original README](https://github.com/NicolasSchuler/trending-new/blob/v0.1.0/README.md).
+This page describes the code on this branch. For a released version, follow the documentation at its [release tag](https://github.com/NicolasSchuler/trending-new/releases).
 
 ## Commands and options
 
-Use the help for your installed version.
+[Options](options.md) lists every command and option on this branch. For your installed version, use `trending-new --help`, or `trending-new help history` for a single command.
 
-- `trending-new --help` lists the commands and options for checking trending lists.
-- `trending-new history --help` covers searches and saved entries.
-- `trending-new forget --help` covers removing entries from history.
+The command word can come before or after options. For example, `trending-new --developers history` and `trending-new history --developers` are equivalent. A mistyped command, option, or source gets a suggestion, such as *did you mean weekly?*
 
-The command word can come before or after options. For example, `trending-new --developers history` and `trending-new history --developers` are equivalent.
+### Combining options
 
-**Combinations.** You can use `--peek` with either `--open` or `--json`. Opening pages needs an interactive terminal on standard input. Without one, the command exits with status 1 before fetching anything.
+You can use `--peek` with either `--open` or `--json`. Opening pages needs an interactive terminal on standard input. Without one, the command exits with status 1 before fetching anything.
 
 The following give a usage error (status 2) before a fetch.
 
@@ -26,7 +24,10 @@ The following give a usage error (status 2) before a fetch.
 - Using an option with the wrong command, such as `--search` on a fetch.
 - An empty or blank language filter. An empty history search, `--search ""`, matches everything.
 - A limit outside the integers from 1 to 9223372036854775807.
-- An unknown command or an unexpected extra argument. After `forget`, names such as `daily` can be identifiers.
+- An unknown command, option, or source, or an unexpected extra argument. After `forget`, names such as `daily` can be identifiers.
+- `forget` without a name, or `forget --last-run` with one.
+
+`--help` and `--version` are answered even if the rest of the line has such a mistake.
 
 ## Reading the output
 
@@ -45,6 +46,7 @@ also weekly
 ────────────────────────────────────────
 1 new repository
 ★ total · ↑ gained
+recorded in your history
 ```
 
 | Symbol | Meaning |
@@ -56,9 +58,9 @@ also weekly
 
 **Lists and sources.** A heavy rule starts each list and counts its new entries. Below it, a lighter rule starts each source: *GitHub Trending*, *Best GitHub Repos trending*, or *Best GitHub Repos picks*. The lighter rule also names a language filter, and counts the entries when the list has more than one source or language.
 
-**Other lists.** An entry appears once, under the first list and source that has it. A line starting with *also* names the other lists it is on. A list name alone means the same source, and a source name alone means the same list. So *also weekly · Best GitHub Repos picks* is on this source’s weekly list and among this list’s picks, while *also weekly Best GitHub Repos picks* is among the weekly picks. Being on several lists is a sign of wider interest.
+**Other lists.** An entry appears once, under the first list and source that has it. A line starting with *also* names the other lists and then the other sources that have it, as in *also weekly · monthly · Best GitHub Repos picks*. Which source has it on which list is in the [JSON output](#json-output). Being on several lists is a sign of wider interest.
 
-**Summary.** The last lines count the new entries by list and by source, then explain the symbols. With `--limit`, they also say how many new entries weren’t shown.
+**Summary.** The last lines count the new entries by list and by source, explain the symbols, and say whether the entries were *recorded in your history* or the check was a *preview*. With `--limit`, they also say how many new entries weren’t shown. If a first check records more than 40 entries, two more lines explain how to undo it and start with fewer.
 
 **Repositories.** Counts of 1,000 or more are shortened, for example to 18.4k or 3.1m. Missing values leave a gap. A column with no values disappears.
 
@@ -66,24 +68,25 @@ also weekly
 
 **History.** Entries appear under the day you first saw them, in local time, newest day first. Entries from one run keep their original order. History preserves the original star counts and gains, with the same `/ day`, `/ wk`, `/ mo`, and `pick` labels. Entries recorded before sources were stored have no `pick` label. The heading says *showing N of M* when more entries match than fit the limit.
 
-**Width and links.** Listings and history use up to 100 columns. Descriptions wrap. On narrow screens the legend shortens, and a repository’s metrics move below its name when the name is too long to sit beside them. Developer details stack beside or below the login. Names are links in supported terminals.
+**Width and links.** Listings and history use up to 100 columns. Descriptions wrap. On narrow screens the legend shortens, and a repository’s metrics move below its name when the name is too long to sit beside them, and continue on the next line if they must. Developer details stack beside or below the login. Names are links in supported terminals.
 
 ### Standard output and standard error
 
 - **Standard output** carries results, including the listing or JSON. Pipes and files normally get plain text without colour, bold, or links. See [environment variables](#environment-variables) for overrides.
-- **Standard error** carries progress, retries, the numbered picker, the note about entries that `--limit` left out of JSON, and errors. The progress line ticks off lists, switches to a count above four pages, and counts down to a retry. It disappears before results appear.
+- **Standard error** carries progress, retries, the numbered picker and other questions, the note about entries that `--limit` left out of JSON, the pages that couldn’t be checked, and errors. The progress line names each site with the number of its pages that have arrived, ticks it off once it is complete, and counts down to a retry. It disappears before results appear.
 - Progress needs an interactive standard error stream and is disabled for JSON. Without progress, each retry gets a plain line.
 
 ## Result lines
 
 | Message | Meaning |
 |---|---|
-| **Nothing new** | Every entry on the requested lists is in your history. |
+| **Nothing new** | Every entry on the lists that were checked is in your history. |
 | **Nothing trending** | No repositories or developers were listed for those filters right now. |
 | **No repository entries have been recorded yet.** | The repository history is empty. |
 | **No repository entries match the filters.** | No saved entries match the language or non-empty search, even if the history is empty. |
+| **Could not check …** | Some pages are [missing from the results](#when-a-page-fails). The line says which, why, and what to do. |
 
-Developer history uses *developer* in place of *repository*. All these empty results produce `[]` with `--json`.
+Developer history uses *developer* in place of *repository*. The first four are empty results, which produce `[]` with `--json`.
 
 > Nothing new · 47 repositories checked across 3 lists · last new entry 2 hours ago
 
@@ -91,7 +94,11 @@ The count covers distinct entries. The line includes the number of lists when th
 
 ### Forgetting and opening entries
 
-`forget` reports removals on standard output and missing names on standard error. Missing names produce status 1 even when other names were successfully removed. Surrounding spaces and slashes are trimmed. Case variants count once, with the first spelling used in the message. Everything after `--` is an identifier.
+`forget` takes names and addresses, such as `owner/repo` and `https://github.com/owner/repo`. It reports removals on standard output and missing names on standard error. Missing names produce status 1 even when other names were successfully removed. Surrounding spaces and slashes are trimmed, and only the repository counts in the address of a page within it. Case variants count once, with the first spelling used in the message. Everything after `--` is an identifier.
+
+`forget --last-run` removes the entries that the last recording check added to that kind of history, and says how many there were and when it ran. Each repetition goes back one more check. Without any recorded entries, the status is 1.
+
+The numbered picker accepts numbers, ranges such as `3-5`, and `a` for all. An empty answer or `q` cancels. It explains an answer it can’t use and asks again. If more than ten entries are chosen, with either picker, the tool asks before it opens their pages.
 
 The picker prints `Opening https://github.com/owner/repo` on standard output before each attempt. If no browser can be started, the warning goes to standard error and the exit status stays 0.
 
@@ -105,7 +112,7 @@ trending-new --peek --json
 
 A successful run writes one array to standard output, in listing order for a fetch or newest first for history. An empty array (`[]`) means there are no results. Check the [exit status](#exit-status) before using the data.
 
-With `--limit`, the array holds the first entries only. A line on standard error says how many new entries were left out, and there is none when the array is complete.
+With `--limit`, the array holds only the entries that would be shown. A line on standard error says how many new entries were left out. If [a page fails](#when-a-page-fails), standard error names it, and the array holds the entries of the others. Without such lines, the array is complete.
 
 **A fetch with `--json` alone records what it prints.** For saved entries, use `trending-new history --json`. The history limit still applies. See [automation](automation.md) for examples.
 
@@ -121,6 +128,7 @@ Every object has the same keys. Each array contains either repositories or devel
 | `description` | A repository description or developer display name, as a string. `null` if missing or if the name repeats the login. |
 | `first_seen_at` | The first recorded time as an ISO 8601 string with a UTC offset in history. `null` in a fetch or if the stored time is unreadable. |
 | `source` | Where the entry was found, one of `"github"`, `"bestgithubrepos-trending"`, or `"bestgithubrepos-picks"`. `null` for entries recorded before sources were stored. |
+| `also_listed` | The other lists that have the entry, as an array of objects with a `trending_range` and a `source`. Empty (`[]`) if there are none among the lists that were checked. `null` in history, which doesn’t record them. |
 
 ### Repository details
 
@@ -153,7 +161,13 @@ These fields are `null` for developers. A missing, unreadable, or oversized star
     "popular_repo": null,
     "language_color": "#dea584",
     "first_seen_at": null,
-    "source": "github"
+    "source": "github",
+    "also_listed": [
+      {
+        "trending_range": "daily",
+        "source": "bestgithubrepos-trending"
+      }
+    ]
   }
 ]
 ```
@@ -183,7 +197,8 @@ These fields are `null` for developers. A missing, unreadable, or oversized star
     "popular_repo": "hushmac/hush",
     "language_color": null,
     "first_seen_at": "2026-01-01T09:30:00+00:00",
-    "source": "github"
+    "source": "github",
+    "also_listed": null
   }
 ]
 ```
@@ -192,22 +207,22 @@ These fields are `null` for developers. A missing, unreadable, or oversized star
 
 ### Compatibility
 
-Fields may be added. Renames and removals are announced in the [changelog](../CHANGELOG.md). Versions up to 0.2.2 lack `source`, and version 0.1.0 also lacks `language_color` and `first_seen_at` in its JSON. When opened in a newer version, its saved entries have a null `language_color` and its saved developers have their login as `description`.
+Fields may be added. Renames and removals are announced in the [changelog](../CHANGELOG.md). Versions up to 0.3.0 lack `also_listed`, and versions up to 0.2.2 also lack `source`.
 
 ## Exit status
 
 | Status | Meaning |
 |---|---|
-| `0` | Success, including empty results and cancelling with Esc or Ctrl-C in fzf, or Enter at the numbered prompt. |
-| `1` | A request, storage, output, or picker error, or a missing name in `forget`. |
+| `0` | Success, including empty results, results [without some of the pages](#when-a-page-fails), and cancelling with Esc or Ctrl-C in fzf, or Enter at the numbered prompt. |
+| `1` | A check that got no page at all, a mistaken filter, a storage, output, or picker error, or a missing name in `forget`. |
 | `2` | Invalid arguments. Usage and the reason go to standard error. |
 | `130` | Ctrl-C outside fzf, including at the numbered prompt. |
 
 Status 1 usually includes a one-line message on standard error starting with `trending-new:`. A broken pipe can end silently. Possible causes include the following.
 
-- GitHub or Best GitHub Repos couldn’t be reached, returned an error, rejected a filter, or returned a page the tool couldn’t verify or read.
+- None of the pages could be fetched and read, or GitHub doesn’t know a language or spoken language.
 - The history couldn’t be opened, upgraded, or written. It may be busy or require a newer version.
-- `forget` couldn’t find one or more names. Successful removals still apply.
+- `forget` couldn’t find one or more names, or had no check to undo. Successful removals still apply.
 - `--open` had no interactive input, fzf failed, or the numbered prompt couldn’t read the reply.
 - Standard output was closed, couldn’t accept the data, or used an encoding that couldn’t represent the text.
 
@@ -252,13 +267,23 @@ An entry is new when its name is absent from the local history for its kind. Rep
 
 Within a run, the first requested page containing an entry wins. Lists are checked in daily, weekly, then monthly order. Within each list, sources follow GitHub Trending, Best GitHub Repos trending, then Best GitHub Repos picks order, or the order of your `--source` options, with languages in the order you requested. Network completion order doesn’t affect the result.
 
-With `--limit`, the first entries in that order are shown and recorded. The others stay new and lead the next check, as long as they’re still listed.
+With `--limit`, the lists take turns: each gives its first new entry, then each its second, until the limit is reached. Within a list, its sources and languages take turns in the same way. The chosen entries are shown in the usual order and recorded. The others stay new, so the next checks bring them as long as they’re still listed.
 
 ### Fetching
 
-Each source, list, and language combination needs one page—for repositories, Best GitHub Repos fetches both its trending list and its curated picks. Up to four pages are fetched at once. All requested pages must succeed before any results appear. The tool verifies selected language filters on pages with results so an ignored filter cannot record unrelated repositories. Best GitHub Repos does not support `--spoken-language` or a daily developers list; when both sources are active, those unsupported pages are skipped.
+Each source, list, and language combination needs one page—for repositories, Best GitHub Repos fetches both its trending list and its curated picks. Its trending lists have no language filter, so the tool fetches them once and filters them itself. Best GitHub Repos does not support `--spoken-language` or a daily developers list; when both sources are active, those unsupported pages are skipped.
 
-If a page fails after any retries, the run stops scheduling work and cancels retry waits. Requests already in flight may finish. No entries are shown or recorded.
+Up to four pages are fetched at once from each site, so a slow site doesn’t hold up the other. The tool verifies selected language filters on pages with results so an ignored filter cannot record unrelated repositories.
+
+### When a page fails
+
+A page fails if it can’t be fetched after any retries, can’t be read, or doesn’t confirm its language filter. The check goes on without it:
+
+- The results cover the pages that arrived. They are shown and recorded as usual, and the exit status is 0.
+- Standard error then names the missing pages, the reason, and what you can do. If a whole site is missing and the other one has every list you asked for, it also names the `--source` option to use on its own.
+- Entries that only a missing page lists are neither shown nor recorded, so they stay new.
+
+Once a site doesn’t answer, its remaining pages aren’t tried. If no page arrives at all, the check says why and exits with status 1. The same happens at once if GitHub doesn’t know a language or spoken language, whatever the other pages hold.
 
 ### Recording
 
@@ -272,12 +297,12 @@ A normal check saves new entries once the entire output has been written and flu
 
 ### Retries and timeouts
 
-A connection failure, a timeout, HTTP 429, or an HTTP 5xx response can trigger a retry. There are up to three attempts, with waits of one and then two seconds. A numeric `Retry-After` value in whole seconds replaces the wait, up to 30 seconds. Other HTTP errors such as 404 fail immediately.
+A connection failure, a timeout, HTTP 429, or an HTTP 5xx response can trigger a retry, and so can any other HTTP error with a numeric `Retry-After` value. There are up to three attempts, with waits of one and then two seconds. `Retry-After`, in whole seconds, replaces the wait. If the site asks for more than ten seconds, the page fails without another attempt. All other HTTP errors, such as 404, fail immediately.
 
-Each attempt allows five seconds to connect and 20 seconds without receiving data.
+Each attempt allows five seconds to connect and ten seconds without receiving data. After 30 seconds, a check stops waiting, and the pages that haven’t arrived have failed. The message then starts with the last error of their site, if there was one.
 
 ### What is sent
 
-The tool requests public GitHub Trending and Best GitHub Repos (`bestgithubrepositories.com`) pages over HTTPS. The address includes the requested list and any filters. The user agent is `trending-new/<version>`. No account or token is required. Requests may use credentials for those hosts from your `~/.netrc` file.
+The tool requests public GitHub Trending and Best GitHub Repos (`bestgithubrepositories.com`) pages over HTTPS. The address includes the requested list and any filters. The user agent is `trending-new/<version>`. No account or token is required, and none is sent: a login for these sites in your `~/.netrc` file stays there.
 
 History searches and removals run locally. With `--open`, the addresses you choose go to your browser.

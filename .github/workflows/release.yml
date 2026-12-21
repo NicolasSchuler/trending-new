@@ -55,6 +55,10 @@ jobs:
               exit 1
             fi
           fi
+      - name: Install the shells that the completion tests need
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes fish zsh
       - run: uv run --no-sync pytest -v
 
   build:
@@ -86,22 +90,8 @@ jobs:
       - name: Build executable
         run: uv run --no-sync pyinstaller --onefile --name trending-new src/trending_new/__main__.py
       - name: Smoke test
-        # Listing a recorded entry exercises the bundled SQLite and the terminal renderer.
-        env:
-          XDG_DATA_HOME: ${{ runner.temp }}/state
-        run: |
-          ./dist/trending-new --version
-          uv run --no-sync python - <<'EOF'
-          from trending_new import store
-          from trending_new.models import Entry
-
-          entry = Entry("repository", "owner/project", "https://github.com/owner/project", "Smoke test")
-          database = store.connect_database()
-          with store.immediate_transaction(database):
-              store.record_seen(database, [entry])
-          database.close()
-          EOF
-          ./dist/trending-new history | grep -F "owner/project"
+        # Exercises the bundled certificates, HTTP client, parser, SQLite, and terminal renderer.
+        run: sh .github/smoke-test.sh ./dist/trending-new
       - name: Package
         env:
           TARGET: ${{ matrix.target }}
@@ -142,6 +132,10 @@ jobs:
           if-no-files-found: error
       - name: Validate distribution metadata with twine
         run: uvx twine check --strict dist/*
+      - name: Install the wheel as users do and smoke-test it
+        run: |
+          uv tool install dist/*.whl
+          sh .github/smoke-test.sh "$(uv tool dir --bin)/trending-new"
 
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
@@ -259,6 +253,7 @@ jobs:
             def install
               bin.install "trending-new"
               prefix.install "THIRD_PARTY_NOTICES.md"
+              generate_completions_from_executable(bin/"trending-new", "completion")
             end
 
             test do

@@ -3,7 +3,7 @@
 import json
 import re
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from itertools import groupby
@@ -23,12 +23,15 @@ from trending_new.formatting import (
     STARS_GLYPH,
     display_name,
     format_count,
+    join_words,
 )
 from trending_new.models import (
     RANGES,
+    SOURCE_NAMES,
     SOURCES,
     Entry,
     EntryKey,
+    FailedPage,
     Kind,
     Page,
     Source,
@@ -44,6 +47,12 @@ LANGUAGE_DOT = "●"
 
 LIST_RULE = "━"
 """Draws the rule that starts a list, heavier than the one that starts a source."""
+
+LONG_FIRST_CHECK = 40
+"""A first check with more entries than this explains how to start over with fewer."""
+
+NAMED_AT_MOST = 3
+"""How many pages or entries a message names before it counts the rest."""
 
 _WIDEST_RANGE_SUFFIX = max(len(f" / {suffix}") for suffix in RANGE_SUFFIXES.values())
 _HEX_COLOR = re.compile(r"#[0-9a-f]{6}")
@@ -143,6 +152,22 @@ class RepositoryColumns:
         """Width of the gain cell before any range: a gain with its glyph, or the pick tag."""
         return max(self.gain + 2 if self.gain else 0, len(PICK_TAG) if self.has_pick else 0)
 
+    @property
+    def cells(self) -> tuple[int, int, int]:
+        """Widths of the language, stars, and gain cells; zero for one that is left out."""
+        suffix = _WIDEST_RANGE_SUFFIX if self.has_suffix else 0
+        return (
+            self.language + 2 if self.language else 0,
+            self.stars + 2 if self.stars else 0,
+            self.gain_cell + suffix if self.gain_cell else 0,
+        )
+
+    @property
+    def metrics(self) -> int:
+        """Width of a line that holds every cell, padded so that it lines up with others."""
+        widths = [width for width in self.cells if width]
+        return sum(widths) + len(COLUMN_GAP) * max(len(widths) - 1, 0)
+
     @classmethod
     def measure(cls, entries: Sequence[Entry], *, with_range: bool = False) -> "RepositoryColumns":
         """Measure rendered cell widths, omitting columns with no values."""
@@ -164,6 +189,19 @@ class RepositoryColumns:
         )
 
 
+def _fill_lines(cells: Sequence[Text], width: int) -> Iterator[Text]:
+    """Put one or more cells side by side, with a new line before one that no longer fits."""
+    line = Text()
+    for cell in cells:
+        if line.plain and line.cell_len + len(COLUMN_GAP) + cell.cell_len > width:
+            yield line
+            line = Text()
+        if line.plain:
+            line.append(COLUMN_GAP)
+        line.append_text(cell)
+    yield line
+
+
 class EntryList:
     """Repositories as a list: name and metrics on one line, the description beneath.
 
@@ -171,7 +209,8 @@ class EntryList:
     gained. A curated pick has no gain and says "pick" in its place. The metrics are padded
     to shared widths so they line up across entries. They sit at the right edge of each row
     whose name fits beside them; a row with a longer name has them on a line of their own.
-    Columns that no entry has a value for are left out.
+    When the padded metrics are too wide even for that, they give up the padding, and a line
+    only ever breaks between them. Columns that no entry has a value for are left out.
 
     Args:
         entries: The repositories to list.
@@ -193,46 +232,45 @@ class EntryList:
         self.columns = columns or RepositoryColumns.measure(entries, with_range=with_range)
         self.notes = notes or {}
 
-    def _metrics(self, entry: Entry) -> Text:
-        """Build the padded language, stars, and gain cells of one entry."""
+    def _cells(self, entry: Entry, *, padded: bool) -> list[Text]:
+        """Build the language, stars, and gain of one entry; empty ones only if `padded`."""
+        language, stars, gain = Text(), Text(), Text()
+        columns = self.columns
+        stars_width = columns.stars if padded else 0
+        gain_width = columns.gain_cell if padded else 0
+        if entry.language:
+            language.append(f"{LANGUAGE_DOT} ", style=_language_style(entry.language_color))
+            language.append(entry.language, style="dim")
+        if entry.stars is not None:
+            stars.append(f"{STARS_GLYPH} ", style="dim")
+            stars.append(format_count(entry.stars).rjust(stars_width), style="dim")
+        if entry.gained_stars is not None:
+            gain.append(f"{GAIN_GLYPH} ", style="green")
+            gain.append(format_count(entry.gained_stars).rjust(gain_width - 2), style="bold green")
+        elif _is_pick(entry):
+            gain.append(PICK_TAG.rjust(gain_width), style="dim")
+        suffix = RANGE_SUFFIXES.get(entry.trending_range or "", "")
+        if gain.plain and columns.has_suffix and suffix:
+            gain.append(f" / {suffix}", style="dim")
+        if not padded:
+            return [cell for cell in (language, stars, gain) if cell.plain]
         cells: list[Text] = []
-        if self.columns.language:
-            cell = Text()
-            if entry.language:
-                cell.append(f"{LANGUAGE_DOT} ", style=_language_style(entry.language_color))
-                cell.append(entry.language, style="dim")
-            cell.align("left", self.columns.language + 2)
-            cells.append(cell)
-        if self.columns.stars:
-            cell = Text()
-            if entry.stars is not None:
-                cell.append(f"{STARS_GLYPH} ", style="dim")
-                cell.append(format_count(entry.stars).rjust(self.columns.stars), style="dim")
-            cell.align("left", self.columns.stars + 2)
-            cells.append(cell)
-        width = self.columns.gain_cell
-        if width:
-            cell = Text()
-            if entry.gained_stars is not None:
-                cell.append(f"{GAIN_GLYPH} ", style="green")
-                cell.append(format_count(entry.gained_stars).rjust(width - 2), style="bold green")
-            elif _is_pick(entry):
-                cell.append(PICK_TAG.rjust(width), style="dim")
-            suffix = RANGE_SUFFIXES.get(entry.trending_range or "", "")
-            if cell.plain and self.columns.has_suffix and suffix:
-                cell.append(f" / {suffix}", style="dim")
-            cell.align("left", width + (_WIDEST_RANGE_SUFFIX if self.columns.has_suffix else 0))
-            cells.append(cell)
-        return Text(COLUMN_GAP).join(cells)
+        for cell, width in zip((language, stars, gain), columns.cells, strict=True):
+            if width:
+                cell.align("left", width)
+                cells.append(cell)
+        return cells
 
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
         """Yield the lines of the list for the width available."""
         width = options.max_width
+        # Decided once, so that the metrics below the names either all line up or none do.
+        padded_below = self.columns.metrics <= width
         for index, entry in enumerate(self.entries):
             if index:
                 yield Text()
             name = Text(entry.identifier, style=_name_style(entry.url))
-            metrics = self._metrics(entry)
+            metrics = Text(COLUMN_GAP).join(self._cells(entry, padded=True))
             if not metrics.plain.strip():
                 yield name
             elif name.cell_len + len(COLUMN_GAP) + metrics.cell_len <= width:
@@ -241,10 +279,13 @@ class EntryList:
                 # The last cell is padded to the widest range, which only matters between cells.
                 row.rstrip()
                 yield row
-            else:
+            elif padded_below:
                 yield name
                 metrics.rstrip()
                 yield metrics
+            else:
+                yield name
+                yield from _fill_lines(self._cells(entry, padded=False), width)
             if entry.description:
                 yield Text(entry.description)
             if entry.key in self.notes:
@@ -384,14 +425,6 @@ def _heading(title: str, subtitle: str, short_subtitle: str) -> list[RenderableT
     return [Text(title, style="bold"), subtitles, Text()]
 
 
-_SOURCE_NAMES: dict[Source, str] = {
-    "github": "GitHub Trending",
-    "bestgithubrepos-trending": "Best GitHub Repos trending",
-    "bestgithubrepos-picks": "Best GitHub Repos picks",
-}
-"""What each source is called in section headings, notes, and the closing summary."""
-
-
 def _list_rule(time_range: TimeRange, kind: Kind, count: int) -> Rule:
     """Start a list with its name, which stands out, and how many new entries it has."""
     title = Text.assemble(
@@ -407,7 +440,7 @@ def _source_rule(page: Page, count: int | None) -> Rule:
         page: The page the entries come from.
         count: How many entries follow, or None when the list rule above already says so.
     """
-    title = Text(_SOURCE_NAMES[page.source], style="bold")
+    title = Text(SOURCE_NAMES[page.source].listing, style="bold")
     if page.language:
         title.append(f" · {page.language}", style="not bold")
     if page.spoken_language:
@@ -418,32 +451,51 @@ def _source_rule(page: Page, count: int | None) -> Rule:
 
 
 def _also_note(page: Page, others: Sequence[Page]) -> str:
-    """Say which other lists an entry shown under `page` is on as well.
+    """Say which further lists and sources have an entry that is shown under `page`.
 
-    Each other list is named by what sets it apart from `page`: its range alone when the
-    source is the same, its source alone when the range is the same, and both otherwise.
-    So "also weekly · Best GitHub Repos picks" means this source's weekly list and the picks
-    for this range, while "also weekly Best GitHub Repos picks" means the weekly picks.
+    The lists come first and the sources after them, as in "also weekly · monthly · Best
+    GitHub Repos picks". Which source has it on which list is left to the JSON output: every
+    combination would make the longest line of an entry out of its least important part.
 
     Returns:
         The remark, or an empty string when the other pages differ from `page` only in
         their language filter.
     """
-    lists = {(other.time_range, other.source) for other in others}
-    labels: list[str] = []
-    for period in RANGES:
-        for source in SOURCES:
-            if (period, source) not in lists or (period, source) == (page.time_range, page.source):
-                continue
-            words: list[str] = [period] if period != page.time_range else []
-            if source != page.source:
-                words.append(_SOURCE_NAMES[source])
-            labels.append(" ".join(words))
-    return f"also {' · '.join(labels)}" if labels else ""
+    ranges = {other.time_range for other in others} - {page.time_range}
+    sources = {other.source for other in others} - {page.source}
+    names: list[str] = [period for period in RANGES if period in ranges]
+    names += [SOURCE_NAMES[source].listing for source in SOURCES if source in sources]
+    return f"also {' · '.join(names)}" if names else ""
+
+
+def _history_lines(
+    kind: Kind, shown: int, *, recorded: bool, first_check: bool
+) -> list[RenderableType]:
+    """Say what a check did to the history, and how to undo a first one that was too much."""
+    if not recorded:
+        return [Text("preview · nothing was recorded")]
+    lines: list[RenderableType] = [Text("recorded in your history")]
+    if first_check and shown > LONG_FIRST_CHECK:
+        option = " -d" if kind == "developer" else ""
+        lines += [
+            Text(
+                f"There was no history of {kind_noun(kind, 2)} yet, so everything listed was new.",
+                style="dim",
+            ),
+            Text(
+                f"Too many? Undo with trending-new forget{option} --last-run, then use --limit 20.",
+                style="dim",
+            ),
+        ]
+    return lines
 
 
 def _summary(
-    batches: Sequence[tuple[Page, Sequence[Entry]]], withheld: int
+    batches: Sequence[tuple[Page, Sequence[Entry]]],
+    withheld: int,
+    *,
+    recorded: bool,
+    first_check: bool,
 ) -> list[RenderableType]:
     """Close a fetch with what was found where, and the legend of the glyphs.
 
@@ -466,7 +518,7 @@ def _summary(
         lines.append(Text(f"{withheld} more not shown · they stay new", style="dim"))
     if len(by_source) > 1:
         names = [
-            f"{_SOURCE_NAMES[source]} {by_source[source]}"
+            f"{SOURCE_NAMES[source].listing} {by_source[source]}"
             for source in SOURCES
             if by_source[source]
         ]
@@ -483,6 +535,7 @@ def _summary(
         if legend:
             full, short = (" · ".join(parts) for parts in zip(*legend, strict=True))
             lines.append(_FirstThatFits(Text(full, style="dim"), Text(short, style="dim")))
+    lines += _history_lines(kind, shown, recorded=recorded, first_check=first_check)
     return [Text(), Rule(style="dim"), *lines]
 
 
@@ -491,6 +544,8 @@ def fetched_view(
     *,
     also_listed: Mapping[EntryKey, Sequence[Page]] | None = None,
     withheld: int = 0,
+    recorded: bool,
+    first_check: bool = False,
 ) -> RenderableType:
     """Build the output of a fetch: the new entries by list, then by source, and a summary.
 
@@ -500,7 +555,7 @@ def fetched_view(
     have scrolled away: a repository after its gain, a developer after its details. An
     entry that sits on further lists says so, a repository below its description and a
     developer beside its list. The summary at the end counts the new entries by list and by
-    source and explains the glyphs once.
+    source, explains the glyphs once, and says whether the entries were recorded.
 
     Args:
         batches: The pages with their new entries, in display order. The pages of one list
@@ -509,6 +564,8 @@ def fetched_view(
         also_listed: For entries that sit on several pages, the pages after the one they are
             shown under.
         withheld: How many new entries a limit left out.
+        recorded: Whether the check adds the entries to the history.
+        first_check: Whether the history held nothing of this kind before.
 
     Returns:
         The listing, limited to `MAX_WIDTH` columns, or nothing when `batches` is empty.
@@ -537,7 +594,7 @@ def fetched_view(
             parts.append(Text())
             parts.append(_source_rule(page, len(entries) if len(sections) > 1 else None))
             parts.append(_listing(entries, columns, notes))
-    parts.extend(_summary(batches, withheld))
+    parts.extend(_summary(batches, withheld, recorded=recorded, first_check=first_check))
     return Constrain(Group(*parts), MAX_WIDTH)
 
 
@@ -604,19 +661,15 @@ def nothing_new_line(
     kind = pages[0].kind
     if not checked:
         nouns = kind_noun(kind, 2)
-        sources = {page.source for page in pages}
-        if sources <= {"github"}:
-            detail = f"GitHub lists no {nouns} for these filters right now"
-        elif "github" not in sources:
-            detail = f"Best GitHub Repos lists no {nouns} for these filters right now"
-        else:
-            detail = f"no {nouns} listed for these filters right now"
+        sites = {page.site for page in pages}
+        subject = f"{sites.pop()} lists no {nouns}" if len(sites) == 1 else f"no {nouns} listed"
+        detail = f"{subject} for these filters right now"
         return _FirstThatFits(
             _status_line("Nothing trending", [detail]),
             _status_line("Nothing trending", [f"no {nouns} for these filters"]),
         )
     counted = f"{checked} {kind_noun(kind, checked)} checked"
-    lists = list(dict.fromkeys((page.source, page.time_range) for page in pages))
+    lists = {page.time_range for page in pages}
     scope = [counted + (f" across {len(lists)} lists" if len(lists) > 1 else "")]
     languages = list(dict.fromkeys(page.language for page in pages if page.language))
     if languages:
@@ -633,11 +686,56 @@ def nothing_new_line(
     )
 
 
-def json_text(entries: Sequence[Entry]) -> str:
+def _page_names(requested: Sequence[Page], missing: Sequence[Page]) -> str:
+    """Name missing pages, or just their site when it delivered none of several pages."""
+    names: list[str] = []
+    for site in dict.fromkeys(page.site for page in missing):
+        lost = [page.label for page in missing if page.site == site]
+        wanted = sum(page.site == site for page in requested)
+        names += [site] if len(lost) == wanted > 1 else lost
+    return join_words(names, "and", most=NAMED_AT_MOST)
+
+
+def failure_lines(requested: Sequence[Page], failed: Sequence[FailedPage]) -> list[str]:
+    """Say what could not be checked, why, and what to do, in one line for each cause.
+
+    Args:
+        requested: Every page of the check.
+        failed: The pages that could not be fetched or read.
+    """
+    causes: dict[tuple[str, str], list[Page]] = {}
+    for failure in failed:
+        causes.setdefault((failure.reason, failure.advice), []).append(failure.page)
+    return [
+        f"Could not check {_page_names(requested, missing)}: {reason}. {advice}".rstrip()
+        for (reason, advice), missing in causes.items()
+    ]
+
+
+def _also_listed_records(entry: Entry, others: Sequence[Page]) -> list[dict[str, str]]:
+    """Describe the further lists of an entry with the field names the entry itself uses."""
+    own = (entry.trending_range, entry.source)
+    lists = dict.fromkeys((other.time_range, other.source) for other in others)
+    return [
+        {"trending_range": time_range, "source": source}
+        for time_range, source in lists
+        # The same list under another language filter is not a further one.
+        if (time_range, source) != own
+    ]
+
+
+def json_text(
+    entries: Sequence[Entry], *, also_listed: Mapping[EntryKey, Sequence[Page]] | None = None
+) -> str:
     """Serialize entries as an indented JSON array.
 
     The public fields are listed explicitly so adding an internal field cannot change
     the output consumed by scripts.
+
+    Args:
+        entries: The entries, in output order.
+        also_listed: For entries that sit on several pages, the pages after the first. None
+            when that is unknown, as it is for the history, which makes the field null.
     """
     records = [
         {
@@ -653,6 +751,9 @@ def json_text(entries: Sequence[Entry]) -> str:
             "language_color": entry.language_color,
             "first_seen_at": entry.first_seen_at.isoformat() if entry.first_seen_at else None,
             "source": entry.source,
+            "also_listed": None
+            if also_listed is None
+            else _also_listed_records(entry, also_listed.get(entry.key, ())),
         }
         for entry in entries
     ]

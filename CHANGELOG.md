@@ -4,6 +4,41 @@ User-visible changes in each release of trending-new, newest first.
 
 ## Unreleased
 
+## 0.4.0 - 2026-12-22
+
+### Added
+
+- `trending-new forget --last-run`, which undoes the last check that recorded entries. Run it again to undo the one before it.
+- A last line in every listing that says whether its entries were *recorded in your history* or the check was a *preview*. After a long first check, two more lines explain how to undo it and start with fewer.
+- `trending-new completion`, which prints a script for bash, zsh, or fish that [completes commands, options, and sources with Tab](docs/install.md#complete-commands-with-tab). Homebrew installs the scripts.
+- `trending-new help`, and suggestions for mistyped commands, options, and sources, such as *did you mean weekly?*
+- An `also_listed` field in JSON, which names the other lists and sources that have an entry.
+- Ranges such as `3-5` in the numbered picker, and a question before more than ten pages open at once.
+- A page that lists [every command and option](docs/options.md).
+
+### Changed
+
+- **A check goes on when a page or a whole site can’t be fetched or read.** It shows and records everything else, names what is missing on standard error, and exits with status 0. What is missing stays new. Before, one failing page meant that nothing was shown. The status is still 1 if no page arrives or GitHub doesn’t know a language.
+- A check waits 30 seconds for its pages at most, and a slow site no longer holds up the other. Each attempt allows ten seconds without receiving data instead of 20. If a site asks for a pause of up to ten seconds, the check waits and tries again, whatever the HTTP error. After a request for a longer one, it goes on without that site.
+- `--limit` takes turns between the lists and their sources, so a small limit covers the top of every list. Before, it could hold entries from the daily lists only.
+- The line that starts with *also* names the other lists and then the other sources, as in *also weekly · monthly · Best GitHub Repos picks*. It no longer says which source has the entry on which list; `also_listed` in JSON does.
+- *Nothing new* counts lists instead of pages, so a full check says *across 3 lists* rather than *across 9 lists*. Progress, retry notes, and errors call the sources what the listing calls them.
+- The numbered picker explains an answer it can’t use and asks again. Before, it ended with an error or ignored a number that wasn’t listed.
+- Errors about an unreadable page suggest an update before a bug report.
+- `--help` and `--version` are answered even if something else on the line is wrong.
+
+### Fixed
+
+- `history --language` knows the other spellings that a check accepts: `cpp`, `csharp`, `fsharp`, and `bash`.
+- `--language` finds curated picks on Best GitHub Repos for every language that GitHub’s addresses spell with a hyphen, such as `common-lisp`. Before, that worked for `jupyter-notebook` only.
+- A login for `github.com` in your `~/.netrc` file is no longer sent along with requests.
+- `forget` accepts the address of a repository or developer, which is what the tool prints when it opens a page.
+- Messages no longer end up in the results when standard error is closed, as in `trending-new --json 2>&-`.
+- Ctrl-C at an unlucky moment of a check no longer ends in a Python traceback or leaves the terminal without a cursor.
+- A lone `--` at the end isn’t an error, as in `trending-new history --`. In `forget`, `-1` is an unknown option like any other word that starts with a hyphen; names after `--` can start with one.
+- On terminals narrower than 45 columns, `/ day` stays beside its gain.
+- `--help` fits a terminal of 80 columns and no longer breaks names such as `bestgithubrepos-trending` at a hyphen.
+
 ## 0.3.0 - 2026-12-20
 
 ### Added

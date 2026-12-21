@@ -154,17 +154,17 @@ class SelectionTests(unittest.TestCase):
         with self.assertRaisesRegex(TrendingError, "fzf failed with status 2"):
             self.select_with_fzf(2)
 
-    def select_by_number(self, answer: str | None) -> tuple[list, str, str]:
-        """Run the selection without `fzf`, typing `answer` at the prompt.
+    def select_by_number(self, *answers: str) -> tuple[list, str, str]:
+        """Run the selection without `fzf`, typing `answers` at the prompt.
 
         Args:
-            answer: The typed line without its line break, or None for the end of input.
+            *answers: The typed lines without their line breaks; the input ends after them.
 
         Returns:
             A tuple of the selected entries, what was printed to stdout, and what was printed
             to stderr.
         """
-        typed = StringIO("" if answer is None else f"{answer}\n")
+        typed = StringIO("".join(f"{answer}\n" for answer in answers))
         output, prompt = StringIO(), StringIO()
         with (
             patch.object(picker.shutil, "which", return_value=None),
@@ -180,36 +180,67 @@ class SelectionTests(unittest.TestCase):
 
         self.assertEqual(selected, [self.entries[0], self.entries[2]])
         self.assertEqual(
-            prompt.splitlines()[:3], ["1  first/one", "2  second/two", "3  third/three"]
+            prompt.splitlines(),
+            [
+                "1  first/one",
+                "2  second/two",
+                "3  third/three",
+                "Enter numbers such as 1,3-5, a for all, or q to cancel.",
+                "Open> ",
+            ],
         )
-        self.assertTrue(prompt.endswith("Open> "), prompt)
         self.assertEqual(output, "", "the prompt is not a result, so it stays off stdout")
 
     def test_typed_answers(self):
         cases = (
             ("a", [0, 1, 2]),
-            ("A", [0, 1, 2]),
+            ("ALL", [0, 1, 2]),
             ("", []),
+            ("q", []),
+            ("Quit", []),
             ("2", [1]),
             ("2 3", [1, 2]),
-            ("2,2,9,0", [1]),
-            (None, []),
+            ("2,2,1", [0, 1]),
+            ("1-3", [0, 1, 2]),
+            ("3 - 2", [1, 2]),
+            ("1, 2-3", [0, 1, 2]),
         )
         for answer, positions in cases:
             with self.subTest(answer=answer):
                 selected, _, _ = self.select_by_number(answer)
                 self.assertEqual(selected, [self.entries[position] for position in positions])
 
-    def test_answer_that_is_not_a_list_of_numbers_is_an_error(self):
-        with self.assertRaisesRegex(TrendingError, "Enter numbers separated by commas"):
-            self.select_by_number("first")
+    def test_end_of_input_selects_nothing_and_ends_the_prompt_line(self):
+        selected, _, prompt = self.select_by_number()
+
+        self.assertEqual(selected, [])
+        self.assertTrue(prompt.endswith("Open> \n"), prompt)
+
+    def test_an_answer_that_cannot_be_used_is_explained_and_asked_for_again(self):
+        cases = (
+            ("first", '"first" is not a number or a range such as 3-5.'),
+            ("1,-2", '"-2" is not a number or a range such as 3-5.'),
+            ("2-", '"2-" is not a number or a range such as 3-5.'),
+            (",", '"," is not a number or a range such as 3-5.'),
+            ("999", "There is no number 999. Choose from 1 to 3."),
+            ("0", "There is no number 0. Choose from 1 to 3."),
+            ("2-9", "There is no number 9. Choose from 1 to 3."),
+            ("9" * 5000, "is not a number or a range such as 3-5."),
+        )
+        for answer, explanation in cases:
+            with self.subTest(answer=answer[:10]):
+                selected, _, prompt = self.select_by_number(answer, "2")
+
+                self.assertEqual(selected, [self.entries[1]], "the second answer counts")
+                self.assertIn(explanation, prompt)
+                self.assertEqual(prompt.count("Open> "), 2)
 
     def test_input_failure_is_reported_as_a_picker_error(self):
         with (
             patch.object(picker.shutil, "which", return_value=None),
             patch.object(sys, "stdin") as terminal,
             redirect_stderr(StringIO()),
-            self.assertRaisesRegex(TrendingError, "Could not read the selection"),
+            self.assertRaisesRegex(TrendingError, "Could not read the answer"),
         ):
             terminal.readline.side_effect = OSError("input unavailable")
             picker.select_entries(self.entries, with_range=False)
@@ -254,6 +285,33 @@ class OpenTests(unittest.TestCase):
             output, "Opening https://github.com/owner/project\nOpening https://github.com/alice\n"
         )
         self.assertEqual(errors, "")
+
+    def open_many(self, count: int, answer: str = "") -> tuple[int, str]:
+        """Open `count` entries, typing `answer` if there is a question.
+
+        Returns:
+            A tuple of how many pages were opened and what was printed to stderr.
+        """
+        entries = [repository(f"owner/project-{number}") for number in range(count)]
+        prompt = StringIO()
+        with (
+            patch.object(picker.webbrowser, "open_new_tab", return_value=True) as browser,
+            patch.object(sys, "stdin", StringIO(f"{answer}\n")),
+            redirect_stdout(StringIO()),
+            redirect_stderr(prompt),
+        ):
+            picker.open_entries(entries)
+        return browser.call_count, prompt.getvalue()
+
+    def test_many_pages_are_opened_only_after_a_confirmation(self):
+        many = picker.MANY_PAGES + 1
+        question = f"Open {many} pages in your browser? [y/N] "
+
+        self.assertEqual(self.open_many(picker.MANY_PAGES), (picker.MANY_PAGES, ""))
+        for answer in ("y", "YES"):
+            self.assertEqual(self.open_many(many, answer), (many, question))
+        for answer in ("", "n", "a"):
+            self.assertEqual(self.open_many(many, answer), (0, f"{question}Nothing was opened.\n"))
 
     def test_browser_that_could_not_be_started_is_reported(self):
         _, errors, _ = self.open(opened=False)

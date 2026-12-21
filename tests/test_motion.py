@@ -7,6 +7,7 @@ from itertools import pairwise
 from unittest.mock import patch
 
 from rich.console import Console
+from rich.text import Text
 
 from tests.support import TerminalStream, repository
 from trending_new import motion
@@ -16,6 +17,8 @@ from trending_new.render import EntryList
 DAILY, WEEKLY, MONTHLY = PAGES = tuple(
     Page("repository", time_range) for time_range in ("daily", "weekly", "monthly")
 )
+TRENDING = Page("repository", "daily", source="bestgithubrepos-trending")
+PICKS = Page("repository", "daily", source="bestgithubrepos-picks")
 HIDE_CURSOR = "\x1b[?25l"
 SHOW_CURSOR = "\x1b[?25h"
 ERASE_LINE = "\x1b[2K"
@@ -75,38 +78,49 @@ class InteractiveTests(unittest.TestCase):
 class ProgressTextTests(unittest.TestCase):
     """Tests for the wording of the progress line."""
 
-    def test_pages_are_listed_and_ticked_as_they_arrive(self):
-        self.assertEqual(
-            motion.progress_text(PAGES, set(), {}, now=0).plain,
-            "⠋ Checking GitHub Trending  daily  weekly  monthly",
+    def test_each_site_counts_its_pages_until_all_have_arrived(self):
+        pages = (*PAGES, TRENDING, PICKS)
+        cases = (
+            ((), "GitHub 0 of 3  Best GitHub Repos 0 of 2"),
+            ((DAILY, PICKS), "GitHub 1 of 3  Best GitHub Repos 1 of 2"),
+            ((*PAGES, PICKS), "✓ GitHub  Best GitHub Repos 1 of 2"),
+            (pages, "✓ GitHub  ✓ Best GitHub Repos"),
         )
+        for done, sites in cases:
+            with self.subTest(done=len(done)):
+                self.assertEqual(
+                    motion.progress_text(pages, done, {}, now=0).plain, f"⠋ Checking  {sites}"
+                )
+
+    def test_a_single_page_of_a_site_is_not_counted(self):
         self.assertEqual(
-            motion.progress_text(PAGES, {DAILY, MONTHLY}, {}, now=0).plain,
-            "⠋ Checking GitHub Trending  ✓ daily  weekly  ✓ monthly",
+            motion.progress_text((DAILY, PICKS), {DAILY}, {}, now=0).plain,
+            "⠋ Checking  ✓ GitHub  Best GitHub Repos",
         )
 
-    def test_page_that_waits_for_a_retry_counts_down(self):
-        retry_at = {WEEKLY: 12.2, DAILY: 30.0}
+    def test_a_site_that_waits_for_a_retry_counts_down(self):
+        retry_at = {WEEKLY: 12.2, MONTHLY: 20.0, DAILY: 11.0}
 
         def line(now: float) -> str:
             """Return the text of the line at `now`, with the daily page already fetched."""
-            return motion.progress_text(PAGES, {DAILY}, retry_at, now=now).plain
+            return motion.progress_text((*PAGES, PICKS), {DAILY}, retry_at, now=now).plain[1:]
 
-        self.assertIn("✓ daily  weekly (retrying in 3s)  monthly", line(10))
-        self.assertIn("weekly (retrying in 1s)", line(12))
-        self.assertIn("✓ daily  weekly  monthly", line(12.2))
+        self.assertEqual(line(10), " Checking  GitHub 1 of 3 (retrying in 3s)  Best GitHub Repos")
+        self.assertIn("GitHub 1 of 3 (retrying in 1s)", line(12))
+        self.assertIn("GitHub 1 of 3 (retrying in 8s)", line(12.2), "the next one waits longer")
+        self.assertIn("GitHub 1 of 3  Best", line(20))
 
-    def test_many_pages_are_counted_instead_of_listed(self):
-        pages = [Page("repository", "daily", f"language-{number}") for number in range(6)]
+    def test_a_retrying_site_fits_a_line_of_80_columns(self):
+        pages = [
+            Page("repository", time_range, source=source)
+            for time_range in ("daily", "weekly", "monthly")
+            for source in ("github", "bestgithubrepos-trending", "bestgithubrepos-picks")
+        ]
 
-        self.assertEqual(
-            motion.progress_text(pages, set(pages[:2]), {}, now=0).plain,
-            "⠋ Checking GitHub Trending  2 of 6 pages",
-        )
-        self.assertEqual(
-            motion.progress_text(pages, set(), {pages[0]: 8.5, pages[1]: 2.5}, now=0).plain,
-            "⠋ Checking GitHub Trending  0 of 6 pages  retrying in 3s",
-        )
+        line = motion.progress_text(pages, set(), {pages[1]: 15.0}, now=0)
+
+        self.assertIn("Best GitHub Repos 0 of 6 (retrying in 15s)", line.plain)
+        self.assertLessEqual(line.cell_len, 80)
 
     def test_spinner_advances_with_time(self):
         frames = {
@@ -116,30 +130,13 @@ class ProgressTextTests(unittest.TestCase):
 
         self.assertEqual(frames, set(motion.SPINNER_FRAMES))
 
-    def test_progress_heading_adapts_to_sources(self):
-        bgr_only = (
-            Page("repository", "daily", source="bestgithubrepos-trending"),
-            Page("repository", "daily", source="bestgithubrepos-picks"),
-        )
-        mixed = (DAILY, *bgr_only)
-
-        self.assertEqual(
-            motion.progress_text(bgr_only, set(), {}, now=0).plain,
-            "⠋ Checking Best GitHub Repos  bestgithubrepos trending daily  "
-            "bestgithubrepos picks daily",
-        )
-        self.assertEqual(
-            motion.progress_text(mixed, {DAILY}, {}, now=0).plain,
-            "⠋ Checking Trending  ✓ daily  bestgithubrepos trending daily  "
-            "bestgithubrepos picks daily",
-        )
-
     def test_retry_note_says_what_failed_and_what_happens_next(self):
-        retry = Retry(Page("repository", "weekly", "rust"), "GitHub answered HTTP 503", 2, 2, 5)
+        retry = Retry(Page("repository", "weekly", "rust"), "the server answered HTTP 503", 2, 2, 5)
 
         self.assertEqual(
             motion.retry_note(retry),
-            "Retrying weekly rust in 2s (attempt 2 of 5): GitHub answered HTTP 503.",
+            "Retrying GitHub Trending (weekly rust) in 2s (attempt 2 of 5): "
+            "the server answered HTTP 503.",
         )
 
 
@@ -160,7 +157,8 @@ class FetchProgressTests(unittest.TestCase):
 
         self.assertEqual(
             stream.getvalue(),
-            "Retrying weekly in 1s (attempt 2 of 3): the request timed out (ReadTimeout).\n",
+            "Retrying GitHub Trending (weekly) in 1s (attempt 2 of 3): "
+            "the request timed out (ReadTimeout).\n",
         )
 
     def test_animated_line_appears_at_once_and_is_erased_at_the_end(self):
@@ -171,28 +169,30 @@ class FetchProgressTests(unittest.TestCase):
         finished = stream.getvalue()
 
         self.assertIn(HIDE_CURSOR, drawn)
-        self.assertIn("Checking GitHub Trending  daily  weekly  monthly", drawn)
+        self.assertIn("Checking  GitHub 0 of 3", drawn)
         self.assertIn(SHOW_CURSOR, finished)
         self.assertTrue(finished.endswith(ERASE_LINE), repr(finished[-40:]))
 
     def test_animated_line_is_cut_off_instead_of_wrapped_on_a_narrow_terminal(self):
         stream = TerminalStream()
 
-        with motion.FetchProgress(terminal_console(stream, width=30), PAGES, animate=True):
+        with motion.FetchProgress(
+            terminal_console(stream, width=20), [*PAGES, TRENDING, PICKS], animate=True
+        ):
             drawn = stream.getvalue()
 
-        self.assertIn("Checking GitHub Trending  d…", drawn)
-        self.assertNotIn("weekly", drawn)
+        self.assertIn(" Checking  GitHub …", drawn)
+        self.assertNotIn("Best", drawn)
 
     def test_animated_line_follows_arrivals_and_retries(self):
         console = terminal_console(TerminalStream())
 
         with motion.FetchProgress(console, PAGES, animate=True) as progress:
             progress.page_done(DAILY)
-            progress.retrying(Retry(WEEKLY, "GitHub answered HTTP 503", 30, 2, 3))
+            progress.retrying(Retry(WEEKLY, "the server answered HTTP 503", 30, 2, 3))
             line = progress.line().plain
 
-        self.assertIn("✓ daily  weekly (retrying in 30s)  monthly", line)
+        self.assertIn("GitHub 1 of 3 (retrying in 30s)", line)
 
     def test_line_is_erased_when_the_fetch_fails(self):
         stream = TerminalStream()
@@ -203,6 +203,22 @@ class FetchProgressTests(unittest.TestCase):
         ):
             raise KeyboardInterrupt
 
+        self.assertIn(SHOW_CURSOR, stream.getvalue())
+        self.assertTrue(stream.getvalue().endswith(ERASE_LINE))
+
+    def test_line_is_erased_when_it_is_interrupted_while_it_appears(self):
+        stream = TerminalStream()
+        line = Text("Checking")
+        drawings = [line, KeyboardInterrupt, line, line]  # `Live` asks for the first beforehand
+
+        with (
+            patch.object(motion, "progress_text", side_effect=drawings),
+            self.assertRaises(KeyboardInterrupt),
+            motion.FetchProgress(terminal_console(stream), PAGES, animate=True),
+        ):
+            self.fail("the fetch must not start")
+
+        self.assertIn(HIDE_CURSOR, stream.getvalue())
         self.assertIn(SHOW_CURSOR, stream.getvalue())
         self.assertTrue(stream.getvalue().endswith(ERASE_LINE))
 

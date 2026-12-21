@@ -21,8 +21,6 @@ Motion = Literal["off", "progress", "reveal"]
 
 SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 FRAMES_PER_SECOND = 12.5
-MAX_LISTED_PAGES = 4
-"""Up to this many pages are named in the progress line; more are only counted."""
 
 REVEAL_SECONDS = 0.15
 REVEAL_MAX_LINES = 40
@@ -64,9 +62,8 @@ def progress_text(
 ) -> Text:
     """Describe a running fetch on one line.
 
-    A few pages are listed by name, each ticked once it has arrived and followed by a
-    countdown while it waits to be requested again; more than `MAX_LISTED_PAGES` are counted
-    instead.
+    Each site is named with how many of its pages have arrived, and with a countdown while
+    one of them waits to be requested again. It is ticked once all of them have arrived.
 
     Args:
         pages: Every page being fetched, in display order.
@@ -80,33 +77,23 @@ def progress_text(
     frame = SPINNER_FRAMES[int(now * FRAMES_PER_SECOND) % len(SPINNER_FRAMES)]
     line = Text(no_wrap=True, overflow="ellipsis")
     line.append(f"{frame} ", style="cyan")
-    sources = {page.source for page in pages}
-    if sources <= {"github"}:
-        label = "Checking GitHub Trending"
-    elif "github" not in sources:
-        label = "Checking Best GitHub Repos"
-    else:
-        label = "Checking Trending"
-    line.append(label)
-    countdowns = {
-        page: math.ceil(due - now)
-        for page, due in retry_at.items()
-        if page not in done and due > now
-    }
-    if len(pages) > MAX_LISTED_PAGES:
-        line.append(f"  {len(done)} of {len(pages)} pages", style="dim")
-        if countdowns:
-            line.append(f"  retrying in {min(countdowns.values())}s", style="yellow")
-        return line
-    for page in pages:
+    line.append("Checking")
+    for site in dict.fromkeys(page.site for page in pages):
+        requested = [page for page in pages if page.site == site]
+        waiting = [page for page in requested if page not in done]
         line.append("  ")
-        if page in done:
+        if not waiting:
             line.append("✓ ", style="green")
-            line.append(page.label)
+            line.append(site)
             continue
-        line.append(page.label, style="dim")
-        if page in countdowns:
-            line.append(f" (retrying in {countdowns[page]}s)", style="yellow")
+        line.append(site, style="dim")
+        if len(requested) > 1:
+            line.append(f" {len(requested) - len(waiting)} of {len(requested)}", style="dim")
+        countdowns = [
+            math.ceil(due - now) for page in waiting if (due := retry_at.get(page, 0)) > now
+        ]
+        if countdowns:
+            line.append(f" (retrying in {min(countdowns)}s)", style="yellow")
     return line
 
 
@@ -159,7 +146,12 @@ class FetchProgress:
     def __enter__(self) -> Self:
         """Draw the line at once when animated, without waiting for the first refresh."""
         if self._live is not None:
-            self._live.start(refresh=True)
+            try:
+                self._live.start(refresh=True)
+            except BaseException:
+                # Ctrl-C, for example; `with` calls `__exit__` only after this method.
+                self._live.stop()
+                raise
         return self
 
     def __exit__(

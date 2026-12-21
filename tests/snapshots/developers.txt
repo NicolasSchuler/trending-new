@@ -1,0 +1,15 @@
+Weekly · 2 new developers ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+GitHub Trending ────────────────────────────────────────────────────────────────
+alice                   Alice Example   alice/widget   weekly · also monthly
+bob-with-a-long-login   Bob                            weekly
+
+
+Monthly · 1 new developer ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+GitHub Trending ────────────────────────────────────────────────────────────────
+carol                   Carol C.                       monthly
+
+────────────────────────────────────────────────────────────────────────────────
+3 new developers · weekly 2 · monthly 1
+recorded in your history

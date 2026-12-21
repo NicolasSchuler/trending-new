@@ -9,29 +9,41 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from bs4 import BeautifulSoup, Tag
 
 from trending_new import PROJECT_URL
-from trending_new.errors import TrendingError
+from trending_new.errors import PageError, TrendingError
 from trending_new.models import (
     MAX_SQLITE_INTEGER,
     Entry,
     Page,
     Source,
     github_url,
-    normalize_language,
+    language_key,
     valid_identifier,
     without_control_characters,
 )
+
+UPSTREAM_CHANGE_ADVICE = (
+    "Check for an update of trending-new first. If the newest version has the same problem, "
+    f"please report it at {PROJECT_URL}/issues."
+)
+"""What to do when a site no longer serves what this version expects."""
 
 _HEX_COLOR = re.compile(r"#(?:[0-9a-fA-F]{3}){1,2}")
 _COMPACT_COUNT = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*([kmb])?\b", re.ASCII | re.IGNORECASE)
 _COMPACT_MULTIPLIERS = {"k": 1_000, "m": 1_000_000, "b": 1_000_000_000}
 _SHORT_HEX_COLOR_LENGTH = 4
 _UNFILTERED = "Any"
-_LANGUAGE_ALIASES = {
-    "cpp": "c++",
-    "csharp": "c#",
-    "fsharp": "f#",
-    "bash": "shell",
-}
+
+
+def _empty_page_error(nouns: str) -> PageError:
+    """Describe a page that lists nothing without saying so, as a new layout would."""
+    return PageError(
+        f"the page lists no {nouns}, so its structure may have changed", UPSTREAM_CHANGE_ADVICE
+    )
+
+
+def _unverified_language_error(language: str) -> PageError:
+    """Describe a page that may list other languages than the one that was asked for."""
+    return PageError(f'the page does not confirm the language "{language}"', UPSTREAM_CHANGE_ADVICE)
 
 
 def _clean_text(node: Tag | None) -> str:
@@ -113,14 +125,6 @@ def _language_color(row: Tag) -> str | None:
     return _hex_color(row.select_one("span.repo-language-color"))
 
 
-def _canonical_language_key(value: str | None) -> str | None:
-    """Normalise a language name and fold common GitHub URL aliases such as `cpp` -> `c++`."""
-    normalized = normalize_language(value)
-    if normalized is None:
-        return None
-    return _LANGUAGE_ALIASES.get(normalized, normalized)
-
-
 def _selected_filter(document: BeautifulSoup, menu_id: str) -> str:
     """Return the value a filter menu shows as selected; empty if the menu is not found."""
     return _clean_text(document.select_one(f"details#{menu_id} summary [data-menu-button]"))
@@ -140,7 +144,7 @@ def _canonical_language(document: BeautifulSoup) -> str | None:
     if not path.startswith(prefix):
         return None
     slug = unquote(path.removeprefix(prefix)).strip("/")
-    return normalize_language(slug) if slug and "/" not in slug else None
+    return language_key(slug) if slug and "/" not in slug else None
 
 
 def _selected_spoken_language(document: BeautifulSoup) -> str | None:
@@ -148,11 +152,8 @@ def _selected_spoken_language(document: BeautifulSoup) -> str | None:
     links = document.select('details#select-menu-spoken-language a[aria-checked="true"][href]')
     if len(links) != 1:
         return None
-    href = links[0].get("href")
-    if not isinstance(href, str):
-        return None
     try:
-        query = urlsplit(href).query
+        query = urlsplit(str(links[0]["href"])).query
     except ValueError:
         return None
     codes = parse_qs(query, keep_blank_values=True).get("spoken_language_code", [])
@@ -161,8 +162,8 @@ def _selected_spoken_language(document: BeautifulSoup) -> str | None:
 
 def _language_matches(document: BeautifulSoup, requested: str, language: str) -> bool:
     """Confirm that the selected language menu or canonical link matches `requested`."""
-    expected = normalize_language(requested)
-    selected = normalize_language(language)
+    expected = language_key(requested)
+    selected = language_key(language)
     if selected == "unknown-languages":
         selected = "unknown"
     return selected == expected or _canonical_language(document) == expected
@@ -173,6 +174,10 @@ def _verify_filters(document: BeautifulSoup, page: Page, *, populated: bool) -> 
 
     GitHub can omit the menus on an explicitly empty page. With rows present,
     accepting an unverified filter would mark unrelated repositories as seen.
+
+    Raises:
+        TrendingError: If GitHub does not know a filter, which ends the whole check.
+        PageError: If the page does not confirm a filter.
     """
     if page.language:
         language = _selected_filter(document, "select-menu-language")
@@ -183,10 +188,7 @@ def _verify_filters(document: BeautifulSoup, page: Page, *, populated: bool) -> 
         if (populated and not language) or (
             language and not _language_matches(document, page.language, language)
         ):
-            raise TrendingError(
-                f'Could not verify the language "{page.language}" on GitHub Trending. '
-                f"Please report it at {PROJECT_URL}/issues."
-            )
+            raise _unverified_language_error(page.language)
     if page.spoken_language:
         spoken = _selected_filter(document, "select-menu-spoken-language")
         if spoken == _UNFILTERED:
@@ -198,9 +200,9 @@ def _verify_filters(document: BeautifulSoup, page: Page, *, populated: bool) -> 
         if (populated and (not spoken or code != page.spoken_language)) or (
             not populated and code is not None and code != page.spoken_language
         ):
-            raise TrendingError(
-                f'Could not verify the spoken language code "{page.spoken_language}" '
-                f"on GitHub Trending. Please report it at {PROJECT_URL}/issues."
+            raise PageError(
+                f'the page does not confirm the spoken language code "{page.spoken_language}"',
+                UPSTREAM_CHANGE_ADVICE,
             )
 
 
@@ -236,9 +238,9 @@ def parse_repositories(document: BeautifulSoup, page: Page) -> list[Entry]:
         for the chosen filters.
 
     Raises:
-        TrendingError: If a requested filter cannot be verified, or if the page
-            lists no repositories without saying that nothing is trending, which suggests
-            its structure has changed.
+        TrendingError: If GitHub does not know a requested filter.
+        PageError: If the page does not confirm a requested filter, or lists no repositories
+            without saying that nothing is trending, which suggests a new structure.
     """
     entries = [
         entry
@@ -249,10 +251,7 @@ def parse_repositories(document: BeautifulSoup, page: Page) -> list[Entry]:
     if not entries:
         page_text = _clean_text(document).casefold()
         if "have any trending repositories for " not in page_text:
-            raise TrendingError(
-                "GitHub returned no repositories; its page structure may have changed."
-                f" Please report it at {PROJECT_URL}/issues."
-            )
+            raise _empty_page_error("repositories")
     return entries
 
 
@@ -287,7 +286,7 @@ def parse_developers(document: BeautifulSoup) -> list[Entry]:
         The developers in page order.
 
     Raises:
-        TrendingError: If the page yields no developers.
+        PageError: If the page yields no developers.
     """
     entries = [
         entry
@@ -295,10 +294,7 @@ def parse_developers(document: BeautifulSoup) -> list[Entry]:
         if (entry := _developer_from_row(row)) is not None
     ]
     if not entries:
-        raise TrendingError(
-            "GitHub returned no developers; its page structure may have changed."
-            f" Please report it at {PROJECT_URL}/issues."
-        )
+        raise _empty_page_error("developers")
     return entries
 
 
@@ -328,13 +324,10 @@ def parse_bestgithubrepos_trending_repositories(document: BeautifulSoup, page: P
         if (entry := _bgr_trending_repository_from_row(row, page)) is not None
     ]
     if not entries:
-        raise TrendingError(
-            "Best GitHub Repos returned no repositories; its page structure may have changed."
-            f" Please report it at {PROJECT_URL}/issues."
-        )
+        raise _empty_page_error("repositories")
     if page.language:
-        wanted = _canonical_language_key(page.language)
-        return [entry for entry in entries if _canonical_language_key(entry.language) == wanted]
+        wanted = language_key(page.language)
+        return [entry for entry in entries if language_key(entry.language) == wanted]
     return entries
 
 
@@ -369,10 +362,7 @@ def parse_bestgithubrepos_developers(document: BeautifulSoup) -> list[Entry]:
         if (entry := _bgr_developer_from_row(row)) is not None
     ]
     if not entries:
-        raise TrendingError(
-            "Best GitHub Repos returned no developers; its page structure may have changed."
-            f" Please report it at {PROJECT_URL}/issues."
-        )
+        raise _empty_page_error("developers")
     return entries
 
 
@@ -409,17 +399,11 @@ def parse_bestgithubrepos_picks(document: BeautifulSoup, page: Page) -> list[Ent
     if not entries:
         if document.select_one("div.empty") is not None:
             return []
-        raise TrendingError(
-            "Best GitHub Repos returned no repositories; its page structure may have changed."
-            f" Please report it at {PROJECT_URL}/issues."
-        )
+        raise _empty_page_error("repositories")
     if page.language:
-        wanted = _canonical_language_key(page.language)
-        if any(_canonical_language_key(entry.language) != wanted for entry in entries):
-            raise TrendingError(
-                f'Could not verify the language "{page.language}" on Best GitHub Repos. '
-                f"Please report it at {PROJECT_URL}/issues."
-            )
+        wanted = language_key(page.language)
+        if any(language_key(entry.language) != wanted for entry in entries):
+            raise _unverified_language_error(page.language)
     return entries
 
 

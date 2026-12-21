@@ -1,5 +1,6 @@
 """Tests for the SQLite state: schema, recording, history, and forgetting."""
 
+import contextlib
 import os
 import sqlite3
 import tempfile
@@ -225,6 +226,21 @@ class SchemaTests(StateTestCase):
         self.assertEqual(latest, other.first_seen_at)
         self.assertEqual(store.latest_first_seen(database, "repository"), latest)
         self.assertEqual(database.execute("SELECT COUNT(*) FROM seen").fetchone()[0], 4)
+
+    def test_an_upgrade_keeps_the_order_of_the_checks(self):
+        self.create_first_release_database()
+        with contextlib.closing(sqlite3.connect(self.state_file)) as old, old:
+            for name, day in (("a/newer", 30), ("b/older", 1)):
+                stamp = NOON + timedelta(days=day)
+                old.execute(
+                    "INSERT INTO seen VALUES ('repository', ?, ?, ?, ?, '')",
+                    (name, *[stamp.isoformat()] * 2, f"https://github.com/{name}"),
+                )
+
+        database = self.connect()
+        undone = [store.forget_last_run(database, "repository").identifiers for _ in range(3)]
+
+        self.assertEqual(undone, [["b/older"], ["a/newer"], ["old/entry"]])
 
     def test_peek_neither_creates_nor_upgrades_and_uses_a_read_only_connection(self):
         with store.peek_database() as empty:
@@ -528,6 +544,7 @@ class HistoryTests(StateTestCase):
 
         self.assertEqual(newest(languages=["jupyter-notebook"]), ["a/notebook"])
         self.assertEqual(newest(languages=["c++"]), ["b/cpp"])
+        self.assertEqual(newest(languages=["cpp"]), ["b/cpp"], "as the fetch commands accept it")
         self.assertEqual(newest(languages=["JUPYTER NOTEBOOK", "c++"]), ["b/cpp"])
         self.assertEqual(newest(search="LIBRARY"), ["c/python"])
         self.assertEqual(newest(search="b/CPP"), ["b/cpp"])
@@ -609,6 +626,21 @@ class ForgetTests(StateTestCase):
         self.assertEqual(missing, ["owner/missing"])
         self.assertEqual(self.seen_identifiers(), {"owner/other"})
 
+    def test_an_address_on_github_can_be_forgotten(self):
+        self.record(repository("owner/project"), developer("alice"))
+        database = self.connect()
+
+        repositories = store.forget_entries(
+            database,
+            "repository",
+            ["https://github.com/Owner/Project/issues", "github.com/owner/project"],
+        )
+        developers = store.forget_entries(database, "developer", ["https://github.com/alice"])
+
+        self.assertEqual(repositories, (["Owner/Project"], []))
+        self.assertEqual(developers, (["alice"], []))
+        self.assertEqual(self.seen_identifiers(), set())
+
     def test_forgetting_touches_only_the_given_kind(self):
         self.record(developer("alice"), repository("alice/project"))
         database = self.connect()
@@ -617,6 +649,60 @@ class ForgetTests(StateTestCase):
 
         self.assertEqual((removed, missing), (["alice"], ["alice/project"]))
         self.assertEqual(self.seen_identifiers(), {"alice/project"})
+
+    def test_checks_are_undone_one_at_a_time_from_the_newest(self):
+        self.record(repository("a/first"), recorded_at=NOON)
+        self.record(
+            repository("z/second"), repository("b/third"), recorded_at=NOON + timedelta(hours=1)
+        )
+        self.record(developer("alice"), recorded_at=NOON + timedelta(hours=2))
+        database = self.connect()
+
+        newest = store.forget_last_run(database, "repository")
+        before = store.forget_last_run(database, "repository")
+        nothing = store.forget_last_run(database, "repository")
+
+        self.assertEqual(newest, (["z/second", "b/third"], NOON + timedelta(hours=1)))
+        self.assertEqual(before, (["a/first"], NOON))
+        self.assertEqual(nothing, ([], None))
+        self.assertEqual(self.seen_identifiers(), {"alice"}, "developers have their own checks")
+
+    def test_the_last_check_is_undone_even_if_the_clock_was_set_back_before_it(self):
+        self.record(repository("a/first"), recorded_at=NOON + timedelta(days=30))
+        self.record(repository("b/second"), recorded_at=NOON)
+        database = self.connect()
+
+        last = store.forget_last_run(database, "repository")
+        before = store.forget_last_run(database, "repository")
+
+        self.assertEqual(last, (["b/second"], NOON))
+        self.assertEqual(before, (["a/first"], NOON + timedelta(days=30)))
+
+    def test_undoing_a_check_makes_every_spelling_new_again(self):
+        self.record(repository("owner/project"), recorded_at=NOON)
+        database = self.connect()
+        with database:
+            add_retained_spelling(database, "Owner/Project")
+
+        undone = store.forget_last_run(database, "repository")
+
+        self.assertEqual(undone.identifiers, ["owner/project"])
+        self.assertEqual(self.seen_identifiers(), set())
+
+    def test_a_check_is_undone_entirely_or_not_at_all(self):
+        self.record(repository("a/one"), repository("b/two"), recorded_at=NOON)
+        database = self.connect()
+        with database:
+            database.execute("""
+                CREATE TRIGGER block BEFORE DELETE ON seen WHEN OLD.identifier = 'b/two'
+                BEGIN SELECT RAISE(ABORT, 'blocked'); END
+            """)
+
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "blocked"):
+            store.forget_last_run(database, "repository")
+
+        self.assertFalse(database.in_transaction)
+        self.assertEqual(self.seen_identifiers(), {"a/one", "b/two"})
 
 
 if __name__ == "__main__":

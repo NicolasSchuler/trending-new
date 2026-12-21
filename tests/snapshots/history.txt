@@ -1,0 +1,17 @@
+Previously shown repositories
+showing 4 of 57 · newest first · ★ and ↑ as first shown · --open to revisit
+
+Today ──────────────────────────────────────────────────────────────────────────
+acme/rocket-engine                  ● Python             ★  18.4k   ↑ 1.4k / day
+A small engine for large rockets, with a simulator that explains every step.
+
+beta/tools                          ● Python             ★     1k   ↑  100 / wk
+Tools.
+
+Yesterday ──────────────────────────────────────────────────────────────────────
+example-organisation/notebooks-with-a-long-name
+● Jupyter Notebook   ★    987   ↑   12 / day
+
+Sun 1 Mar ──────────────────────────────────────────────────────────────────────
+acme/anvil                                               ★ 123.8k     pick / day
+Forge things.

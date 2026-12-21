@@ -16,7 +16,8 @@ from trending_new.models import (
     EntryKey,
     Kind,
     entry_key,
-    normalize_language,
+    language_key,
+    typed_identifier,
     without_control_characters,
 )
 
@@ -56,6 +57,13 @@ class ForgetResult(NamedTuple):
 
     removed: list[str]
     missing: list[str]
+
+
+class LastRun(NamedTuple):
+    """The names that one check recorded, in the order it showed them, and when it did."""
+
+    identifiers: list[str]
+    recorded_at: datetime | None
 
 
 def state_path() -> Path:
@@ -143,7 +151,7 @@ def connect_database() -> sqlite3.Connection:
         raise TrendingError(f"Could not open the state database {path}: {error}") from error
     try:
         database.row_factory = sqlite3.Row
-        database.create_function("normalize_language", 1, normalize_language, deterministic=True)
+        database.create_function("language_key", 1, language_key, deterministic=True)
         database.create_function("contains_text", 2, _contains_text, deterministic=True)
         if _schema_version(database) < SCHEMA_VERSION:
             _upgrade_schema(database)
@@ -156,17 +164,26 @@ def connect_database() -> sqlite3.Connection:
     return database
 
 
+def _exists(path: Path) -> bool:
+    """Return whether the state file exists, or fail if that cannot be told."""
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return False
+    except OSError as error:
+        raise TrendingError(f"Could not inspect the state database {path}: {error}") from error
+    return True
+
+
 @contextmanager
 def peek_database() -> Generator[sqlite3.Connection | None, None, None]:
     """Read identity and time from any supported schema without creating or migrating it."""
     path = state_path()
-    try:
-        path.stat()
-    except FileNotFoundError:
+    if not _exists(path):
+        # Not in an `except` block: its exception would replace the context of any that the
+        # caller raises, and `cli.main` could not tell anymore whether one stems from Ctrl-C.
         yield None
         return
-    except OSError as error:
-        raise TrendingError(f"Could not inspect the state database {path}: {error}") from error
 
     database = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
     try:
@@ -264,7 +281,7 @@ def seen_keys(
         batch = identifiers[start : start + batch_size]
         placeholders = ", ".join("?" * len(batch))
         query = (
-            f"SELECT identifier FROM seen WHERE kind = ? {active} "  # noqa: S608
+            f"SELECT identifier FROM seen WHERE kind = ? {active} "  # noqa: S608 - fixed text and "?"
             f"AND identifier COLLATE NOCASE IN ({placeholders})"
         )
         known.update(entry_key(kind, row[0]) for row in database.execute(query, (kind, *batch)))
@@ -377,10 +394,10 @@ def _history_filter(
     conditions = ["kind = ?", "legacy_duplicate = 0"]
     parameters: list[object] = [kind]
     if languages:
-        normalized = sorted({normalize_language(language) or "" for language in languages})
-        placeholders = ", ".join("?" * len(normalized))
-        conditions.append(f"normalize_language(language) IN ({placeholders})")
-        parameters.extend(normalized)
+        keys = sorted({language_key(language) or "" for language in languages})
+        placeholders = ", ".join("?" * len(keys))
+        conditions.append(f"language_key(language) IN ({placeholders})")
+        parameters.extend(keys)
     if search:
         conditions.append("(contains_text(identifier, ?) OR contains_text(description, ?))")
         parameters.extend([search.casefold()] * 2)
@@ -392,7 +409,7 @@ def _history_rows(
 ) -> list[sqlite3.Row]:
     """Apply the limit after filtering, preserving insertion order within each run."""
     query = (
-        f"SELECT * FROM seen WHERE {where} "  # noqa: S608
+        f"SELECT * FROM seen WHERE {where} "  # noqa: S608 - `_history_filter` binds all input
         "ORDER BY first_seen_at DESC, rowid LIMIT ?"
     )
     return database.execute(query, (*parameters, limit)).fetchall()
@@ -438,8 +455,8 @@ def load_history(
         database: The state database.
         kind: The entry kind to list.
         limit: The maximum number of entries to return.
-        languages: Keep entries whose language matches any of these, ignoring case and
-            treating spaces as hyphens. Empty disables this filter.
+        languages: Keep entries whose language is any of these, however it is spelled; see
+            `models.language_key`. Empty disables this filter.
         search: Keep entries whose identifier or description contains this text, ignoring
             case. None or empty disables this filter.
 
@@ -448,7 +465,7 @@ def load_history(
         number of entries that match the filters regardless of the limit.
     """
     where, parameters = _history_filter(kind, languages, search)
-    count_query = f"SELECT COUNT(*) FROM seen WHERE {where}"  # noqa: S608
+    count_query = f"SELECT COUNT(*) FROM seen WHERE {where}"  # noqa: S608 - as in `_history_rows`
     # SELECT alone does not start a shared transaction in sqlite3's default mode.
     with read_snapshot(database):
         total = database.execute(count_query, parameters).fetchone()[0]
@@ -474,13 +491,25 @@ def latest_first_seen(database: sqlite3.Connection, kind: Kind) -> datetime | No
     return _parse_timestamp(row[0])
 
 
+def _delete_entry(database: sqlite3.Connection, kind: Kind, identifier: str) -> bool:
+    """Delete every spelling of a name and return whether there was one."""
+    # Each predicate matches a partial index. An unrestricted delete would have to
+    # search every row of this kind for every requested name.
+    delete = "DELETE FROM seen WHERE kind = ? AND identifier = ? COLLATE NOCASE"
+    parameters = (kind, identifier)
+    deleted = database.execute(delete + " AND legacy_duplicate = 0", parameters).rowcount
+    deleted += database.execute(delete + " AND legacy_duplicate = 1", parameters).rowcount
+    return deleted > 0
+
+
 def forget_entries(
     database: sqlite3.Connection, kind: Kind, identifiers: Iterable[str]
 ) -> ForgetResult:
     """Delete entries from the seen history so they are shown again on the next run.
 
-    Identifiers are stripped of surrounding whitespace and slashes and duplicate spellings are
-    dropped; matching against the history ignores case. All deletions share one transaction.
+    Names may be given as addresses on github.com; `models.typed_identifier` reads them.
+    Duplicate spellings are dropped, and matching against the history ignores case. All
+    deletions share one transaction.
 
     Args:
         database: The state database.
@@ -495,15 +524,41 @@ def forget_entries(
     missing: list[str] = []
     distinct: dict[EntryKey, str] = {}
     for value in identifiers:
-        identifier = value.strip().strip("/")
+        identifier = typed_identifier(kind, value)
         distinct.setdefault(entry_key(kind, identifier), identifier)
-    # Each predicate matches a partial index. An unrestricted delete would have to
-    # search every row of this kind for every requested name.
-    delete = "DELETE FROM seen WHERE kind = ? AND identifier = ? COLLATE NOCASE"
     with immediate_transaction(database):
         for identifier in distinct.values():
-            parameters = (kind, identifier)
-            deleted = database.execute(delete + " AND legacy_duplicate = 0", parameters).rowcount
-            deleted += database.execute(delete + " AND legacy_duplicate = 1", parameters).rowcount
+            deleted = _delete_entry(database, kind, identifier)
             (removed if deleted else missing).append(identifier)
     return ForgetResult(removed, missing)
+
+
+def forget_last_run(database: sqlite3.Connection, kind: Kind) -> LastRun:
+    """Delete what the most recent check that recorded entries of `kind` added.
+
+    All entries of one check share a timestamp. Which check was the last follows from the
+    order of the rows, as the clock may have been set back since an earlier one. Another call
+    goes back one check further. Release 0.1.0 recorded each list and language separately, so
+    undoing one of its checks takes as many calls.
+
+    Returns:
+        The names that were removed; none when the history holds no entry of this kind.
+    """
+    last_added = (
+        "SELECT first_seen_at FROM seen WHERE kind = ? AND legacy_duplicate = 0 "
+        "ORDER BY rowid DESC LIMIT 1"
+    )
+    recorded_then = (
+        "SELECT identifier FROM seen WHERE kind = ? AND first_seen_at = ? "
+        "AND legacy_duplicate = 0 ORDER BY rowid"
+    )
+    with immediate_transaction(database):
+        last = database.execute(last_added, (kind,)).fetchone()
+        if last is None:
+            return LastRun([], None)
+        timestamp = last["first_seen_at"]
+        rows = database.execute(recorded_then, (kind, timestamp)).fetchall()
+        identifiers = [row["identifier"] for row in rows]
+        for identifier in identifiers:
+            _delete_entry(database, kind, identifier)
+    return LastRun(identifiers, _parse_timestamp(timestamp))
