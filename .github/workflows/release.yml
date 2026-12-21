@@ -225,7 +225,6 @@ jobs:
           formula = f"""class TrendingNew < Formula
             desc "GitHub Trending and Best GitHub Repos in your terminal, minus repeats"
             homepage "https://github.com/{repo}"
-            version "{version}"
             license "MIT"
 
             livecheck do
